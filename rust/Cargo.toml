@@ -1,0 +1,25 @@
+[package]
+name = "freeway_idevice"
+version = "0.1.0"
+edition = "2021"
+
+[lib]
+name = "freeway_idevice"
+crate-type = ["staticlib"]
+
+[dependencies]
+# Pin: idevice API 在 0.2.0 前每個 point release 都可能 breaking（README 明說）。
+# 0.1.68 為 2026-12-17 查證版本（git 49e95846aede47a819177fcd51fcfbf92f1087a1）。
+idevice = { version = "=0.1.68", default-features = false, features = [
+  "remote_pairing",
+  "dvt",
+  "location_simulation",
+  "rsd",
+  "tcp",
+  "tunnel_tcp_stack",
+  "ring",
+] }
+tokio = { version = "1", features = ["rt-multi-thread", "net", "time", "sync", "macros"] }
+
+[profile.release]
+opt-level = 2

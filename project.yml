@@ -1,0 +1,53 @@
+name: FreeWay
+options:
+  bundleIdPrefix: app.freeway
+  deploymentTarget:
+    iOS: "18.0"
+targets:
+  FreeWay:
+    type: application
+    platform: iOS
+    sources:
+      - FreeWayUI
+    dependencies:
+      - framework: Security.framework
+      - framework: SystemConfiguration.framework
+    info:
+      path: FreeWayUI/Info.plist
+      properties:
+        CFBundleDisplayName: FreeWay
+        UILaunchScreen: {}
+        UISupportedInterfaceOrientations:
+          - UIInterfaceOrientationPortrait
+        CFBundleURLTypes:
+          - CFBundleURLName: app.freeway.mobile
+            CFBundleURLSchemes:
+              - freeway-mobile
+        NSLocationWhenInUseUsageDescription: 飛躍需要定位權限顯示地圖與路線。
+        NSLocationAlwaysAndWhenInUseUsageDescription: 飛躍需要背景定位維持路線連線。
+        UIBackgroundModes:
+          - location
+          - audio
+        NSLocalNetworkUsageDescription: 飛躍透過區域網路連接定位服務。
+        NSMicrophoneUsageDescription: 團體語音聊天需要麥克風。
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: app.freeway.mobile.prototype
+        MARKETING_VERSION: "1.2.1"
+        CURRENT_PROJECT_VERSION: "161"
+        TARGETED_DEVICE_FAMILY: "1,2"
+        SWIFT_VERSION: "5.0"
+        CODE_SIGNING_ALLOWED: "NO"
+        SWIFT_OBJC_BRIDGING_HEADER: FreeWayUI/FreeWay-Bridging-Header.h
+        HEADER_SEARCH_PATHS: $(SRCROOT)/FreeWayUI
+        LIBRARY_SEARCH_PATHS: $(SRCROOT)/rust/target/aarch64-apple-ios/release
+        OTHER_LDFLAGS: "-lfreeway_idevice -lc++ -liconv"
+schemes:
+  FreeWay:
+    build:
+      targets:
+        FreeWay: all
+    run:
+      config: Debug
+    archive:
+      config: Release

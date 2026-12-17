@@ -1,0 +1,78 @@
+# FreeWay iOS 18 重製
+
+依原 IPA 拆出的畫面結構、文字與端點重寫的 SwiftUI 專案，deployment target iOS 18。
+主畫面版面照使用者提供的原版截圖，未改動。
+
+## 功能清單
+
+### 已完成（程式已寫並接線；尚未編譯驗證）
+- 主畫面：搜尋（座標或地點搜尋）、狀態列、模式列、恢復 GPS、資訊卡
+  （上一點／下一點／開始／暫停、速度 −/+、跳躍設定、刪除、儲存／複製座標）
+- 路線引擎 RouteEngine：單點／編輯／種花（循環次數，0=無限）／跳躍
+  （逐點瞬移、移動前/到點後等待、反序）／同心圓（中心+半徑+圈數產生序列）／
+  排程（時間到自動載入並開始）；速度 km/h、進度、剩餘時間、地圖標記與路線
+- 資料夾／路線庫：本地儲存（Application Support/FreeWay/library.json）、
+  新增／刪除／最愛／載入、座標文字匯入（每行「緯度,經度」）、地標、排程管理
+- 配對檔案匯入驗證：只接受 Remote pairing plist（public_key/private_key/
+  identifier/alt_irk），拒絕 SideStore Lockdown 檔；存到
+  FreeWayPrivatePairing/remote.plist，失敗保留原配對；設定顯示狀態與匯入時間
+- 剪貼簿座標偵測：回前景偵測新複製內容，座標依設定動作處理
+  （每次詢問／顯示在地圖／儲存地標／加入路徑／從路徑移除／繞行一圈／
+  直接定位／複製到剪貼簿／無動作）；偏移、幻影、路線網址直接打開；
+  偏移動作（每次詢問／一般路徑／跳躍路徑）
+- 偏移深層連結：freeway-mobile://offset/<code> →
+  GET https://autocoolapp.com/api/offset-share/<code>/ac（已用真實連結驗證）
+- 幻影導入介面：貼整段訊息/網址/代碼、分享目前路線、停止並卸下
+- 定位模擬後端（rust/ 目錄）：idevice 0.1.68（pin 版本）靜態函式庫，
+  Remote pairing pair-verify → TLS-PSK/CDTunnel → RSD →
+  DVT LocationSimulation set/clear；Swift 端 IdeviceBridge 包裝 C FFI，
+  已注入 LocationSimulator。Rust 部分已在本機 cargo check 通過
+  （host target）；iOS target 與實機行為尚未驗證
+
+### 猜測（已實作但協定細節未驗證，需真實連結/帳號實測）
+- 幻影協定 PhantomClient：端點與 headers（X-Phantom-Protocol、
+  X-Phantom-Public-Key）由原 IPA 確認，Swift 端確認用 SHA256 + AES-GCM
+  解密；但 protocol 值、public key 內容、AES 金鑰來源、密文欄位名為猜測，
+  程式以寬鬆解析 + 多種金鑰候選嘗試，失敗會如實回報。
+- 團體／社群 API：端點（/api/ios-mobile/group/list、community 等）由原 IPA
+  確認；JSON 欄位為寬鬆解碼，請求格式與身分驗證未驗證，伺服器若要求
+  原版授權（license/identity）會回錯誤並顯示在畫面上。
+
+### 未完成（做不到或需額外函式庫）
+- 團體語音 WebRTC：需原版 group socket 信令協定，無法從字串還原；
+  目前只有麥克風權限流程與介面，不會假裝已加入語音。
+- 雲端備份、授權/簽證、Live Activity：需原版帳號協定，未還原。
+
+## 編譯（沒有 Mac 也可以）
+用 GitHub Actions 雲端編譯：把這個資料夾的全部檔案（含隱藏的 `.github` 資料夾）
+上傳到一個 GitHub repository，到 Actions 分頁執行「Build unsigned IPA」，
+跑完下載產出的 `FreeWay-iOS18-unsigned.ipa`，再用 SideStore 簽名安裝。
+注意：用 GitHub 網頁上傳時，隱藏的 `.github/workflows/build-ipa.yml` 容易被漏掉；
+如果 Actions 分頁是空的，先檢查這個檔案有沒有在 repository 裡。
+本原始碼尚未實際編譯驗證；第一次雲端編譯若失敗，把錯誤訊息貼回來修正。
+
+## URL Scheme（必須與原版一致）
+Info.plist 加入 CFBundleURLTypes，scheme 為 `freeway-mobile`，
+網頁「開啟 FreeWay」按鈕跳轉 `freeway-mobile://offset/<code>`，
+App 收到後照原版向 `https://autocoolapp.com/api/offset-share/<code>/ac`
+讀取 JSON（kind/label/points[[lat,lng]]/flowers/safe/acPhantom/expiresAt）
+並載入路線。座標不在 autocoolapp.com/o/<code> 網頁裡，抓網頁讀不到。
+幻影為 `freeway-mobile://phantom/<code>`，座標由伺服器加密提供。
+
+## 定位模擬：前提與實測步驟
+免費 Apple ID（SideStore）簽名拿不到 packet-tunnel entitlement，
+tunnel 不能內建在 FreeWay 裡，必須另外安裝 **LocalDevVPN**（App Store）
+並在連線前開啟它；它只把 10.7.0.1 的封包繞回本機，不影響一般流量，
+但開啟時會取代其他 VPN。另需：開發者模式已開啟、Remote pairing
+配對檔已匯入（設定 → 配對檔案 → 匯入配對檔案）。
+
+實測順序：
+1. 開 LocalDevVPN → Connect
+2. 開 FreeWay → 設定 → 手機與進階 → 連線定位服務
+   （狀態應變「模擬中」；失敗會顯示實際錯誤訊息）
+3. 主畫面選一個座標/路線開始，開 Apple 地圖或 Pikmin Bloom
+   確認定位是否移動
+4. 按「恢復 GPS」應回到真實定位
+
+注意：模擬定位只在連線保持期間有效，App 被系統結束或 LocalDevVPN
+斷開後 iOS 會自動還原。以上流程尚未經雲端編譯與實機驗證。
