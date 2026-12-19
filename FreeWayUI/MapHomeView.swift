@@ -11,6 +11,7 @@ struct MapHomeView: View {
     @State private var cardExpanded = true
     @State private var searchText = ""
     @State private var showJumpSettings = false
+    @State private var showFlowerSettings = false
     @State private var showSaveRoute = false
     @State private var saveName = ""
     private let teal = Color(red: 0, green: 0.45, blue: 0.62)
@@ -74,6 +75,9 @@ struct MapHomeView: View {
         }
         .sheet(isPresented: $showJumpSettings) {
             NavigationStack { JumpSettingsView() }
+        }
+        .sheet(isPresented: $showFlowerSettings) {
+            NavigationStack { FlowerSettingsView() }
         }
         .alert("儲存路線", isPresented: $showSaveRoute) {
             TextField("路線名稱", text: $saveName)
@@ -230,6 +234,50 @@ struct MapHomeView: View {
                     }
                 }
                 .padding(.trailing, 64)
+                if engine.mode == .flower {
+                    // 教學種花控制卡：輪次開始時間＋輕點地圖加入第一點。
+                    HStack(spacing: 8) {
+                        ForEach(Array(FlowerSettingsView.loadRounds().enumerated()),
+                                id: \.element.id) { index, _ in
+                            Text("第 \(index + 1) 輪開始時間 --:--:--")
+                                .font(.caption.bold()).foregroundStyle(.orange)
+                            if index == 0 { Text("|").foregroundStyle(.secondary) }
+                        }
+                        Spacer()
+                    }
+                    .padding(.trailing, 64)
+                    if engine.points.isEmpty {
+                        Text("輕點地圖加入第一點")
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
+                }
+                if engine.mode == .single, let point = engine.points.first {
+                    // 教學單點卡：座標＋複製座標＋定位到此。
+                    HStack {
+                        Text(String(format: "%.6f, %.6f",
+                                    point.latitude, point.longitude))
+                            .font(.subheadline).foregroundStyle(.secondary)
+                        Spacer()
+                        Button {
+                            UIPasteboard.general.string =
+                                CoordinateParser.format([point])
+                            appState.statusMessage = "已複製座標"
+                        } label: {
+                            Label("複製座標", systemImage: "doc.on.doc")
+                                .font(.subheadline.bold()).foregroundStyle(teal)
+                        }
+                    }
+                    .padding(.trailing, 64)
+                    Button {
+                        engine.togglePlayPause()
+                    } label: {
+                        Label("定位到此", systemImage: "location.north.fill")
+                            .font(.headline).foregroundStyle(.white)
+                            .frame(maxWidth: .infinity).padding(.vertical, 14)
+                            .background(teal, in: Capsule())
+                    }
+                    .padding(.trailing, 64)
+                }
                 HStack(spacing: 10) {
                     Text("\(Int(engine.speedKmh))…").foregroundStyle(teal).font(.headline)
                     Button { engine.speedKmh -= 5 } label: {
@@ -241,10 +289,17 @@ struct MapHomeView: View {
                             .background(Color.teal.opacity(0.15), in: Capsule())
                     }
                     Spacer()
-                    Button("跳躍設定・\(Int(engine.jumpRadiusMeters)) m ›") {
-                        showJumpSettings = true
-                    }
+                    if engine.mode == .flower {
+                        Button("種花設定・\(FlowerSettingsView.loadRounds().count) 輪 ›") {
+                            showFlowerSettings = true
+                        }
                         .font(.subheadline.bold()).foregroundStyle(teal)
+                    } else {
+                        Button("跳躍設定・\(Int(engine.jumpRadiusMeters)) m ›") {
+                            showJumpSettings = true
+                        }
+                        .font(.subheadline.bold()).foregroundStyle(teal)
+                    }
                 }
                 .padding(.trailing, 64)
                 HStack {

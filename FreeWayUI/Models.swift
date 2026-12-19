@@ -43,16 +43,38 @@ struct SavedRoute: Codable, Identifiable, Equatable {
     var points: [CoordinatePoint]
     var isFavorite: Bool
     var createdAt: Date
+    // 教學「我的資料夾」：所屬資料夾、地點名稱、最後使用時間。
+    var folderName: String
+    var placeName: String
+    var lastUsedAt: Date?
 
     init(id: UUID = UUID(), name: String, mode: RouteMode,
          points: [CoordinatePoint], isFavorite: Bool = false,
-         createdAt: Date = Date()) {
+         createdAt: Date = Date(), folderName: String = "未分類",
+         placeName: String = "", lastUsedAt: Date? = nil) {
         self.id = id
         self.name = name
         self.mode = mode
         self.points = points
         self.isFavorite = isFavorite
         self.createdAt = createdAt
+        self.folderName = folderName
+        self.placeName = placeName
+        self.lastUsedAt = lastUsedAt
+    }
+
+    // 舊版 library.json 沒有新欄位，缺欄位給預設值避免整包解碼失敗。
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(UUID.self, forKey: .id)
+        name = try c.decode(String.self, forKey: .name)
+        mode = try c.decode(RouteMode.self, forKey: .mode)
+        points = try c.decode([CoordinatePoint].self, forKey: .points)
+        isFavorite = try c.decodeIfPresent(Bool.self, forKey: .isFavorite) ?? false
+        createdAt = try c.decodeIfPresent(Date.self, forKey: .createdAt) ?? Date()
+        folderName = try c.decodeIfPresent(String.self, forKey: .folderName) ?? "未分類"
+        placeName = try c.decodeIfPresent(String.self, forKey: .placeName) ?? ""
+        lastUsedAt = try c.decodeIfPresent(Date.self, forKey: .lastUsedAt)
     }
 
     var totalDistanceMeters: Double {
@@ -90,5 +112,23 @@ struct ScheduleEntry: Codable, Identifiable, Equatable {
         self.routeName = routeName
         self.startMinutesFromMidnight = startMinutesFromMidnight
         self.repeatsDaily = repeatsDaily
+    }
+}
+
+// 歷史紀錄（教學「我的資料夾」上方入口）。
+struct HistoryEntry: Codable, Identifiable, Equatable {
+    var id: UUID
+    var name: String
+    var pointCount: Int
+    var usedAt: Date
+    var routeID: UUID?
+
+    init(id: UUID = UUID(), name: String, pointCount: Int,
+         usedAt: Date = Date(), routeID: UUID? = nil) {
+        self.id = id
+        self.name = name
+        self.pointCount = pointCount
+        self.usedAt = usedAt
+        self.routeID = routeID
     }
 }

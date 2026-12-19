@@ -20,6 +20,7 @@ struct GroupRoom: Identifiable, Equatable {
     var hostStatus: String
 }
 
+// 啾遊自取卡片（欄位對齊官方教學畫面；伺服器實際欄位名未驗證，見檔頭註解）。
 struct CommunityMushroom: Identifiable, Equatable {
     var id: String
     var title: String
@@ -27,6 +28,12 @@ struct CommunityMushroom: Identifiable, Equatable {
     var remainingText: String
     var category: String
     var point: CoordinatePoint?
+    var publisher: String = ""      // 發布者（分享者 ID）
+    var loadCount: Int = 0          // 載入人數
+    var nodeCount: Int = 0          // 節點數
+    var durationText: String = ""   // 例「2 小時 30 分」
+    var bloomTimeText: String = ""  // 開花時間「HH:mm」（台灣時間），可能空
+    var code: String = ""           // 幻影代碼，可能空
 }
 
 enum APIError: LocalizedError {
@@ -144,23 +151,87 @@ final class APIClient {
                 ?? (dict["longitude"] as? NSNumber)?.doubleValue {
                 point = CoordinatePoint(latitude: lat, longitude: lng)
             }
+            let rawID = string(dict, ["id", "code"])
             return CommunityMushroom(
-                id: string(dict, ["id", "code"]),
+                id: rawID.isEmpty ? UUID().uuidString : rawID,
                 title: string(dict, ["title", "name", "type"]),
                 place: string(dict, ["place", "location", "address"]),
                 remainingText: string(dict, ["remaining", "remainingText", "expiresIn"]),
                 category: string(dict, ["category", "kind", "type"]),
-                point: point)
+                point: point,
+                publisher: string(dict, ["publisher", "sharer", "author"]),
+                loadCount: int(dict, ["loadCount", "loads", "loadedCount"]),
+                nodeCount: int(dict, ["nodeCount", "nodes", "pointsCount"]),
+                durationText: durationText(dict),
+                bloomTimeText: bloomTimeText(dict),
+                code: string(dict, ["code", "phantomCode", "id"]))
         }
     }
 
+    // duration 可能是「2 小時 30 分」文字，或分鐘數（數字）。
+    private func durationText(_ dict: [String: Any]) -> String {
+        let text = string(dict, ["durationText"])
+        if !text.isEmpty { return text }
+        if let minutes = (dict["duration"] as? NSNumber)?.intValue, minutes > 0 {
+            let hours = minutes / 60
+            let rest = minutes % 60
+            if hours > 0 && rest > 0 { return "\(hours) 小時 \(rest) 分" }
+            if hours > 0 { return "\(hours) 小時" }
+            return "\(rest) 分"
+        }
+        return string(dict, ["duration"])
+    }
+
+    // bloomTime/bloomAt/flowerTime 可能是「HH:mm」、ISO8601 字串，
+    // 或 epoch 秒/毫秒；一律正規化成台灣時間「HH:mm」，無法解析回空字串。
+    private func bloomTimeText(_ dict: [String: Any]) -> String {
+        for key in ["bloomTime", "bloomAt", "flowerTime"] {
+            guard let value = dict[key] else { continue }
+            if let number = value as? NSNumber {
+                var seconds = number.doubleValue
+                if seconds > 10_000_000_000 { seconds /= 1000 } // 毫秒
+                if seconds > 0 {
+                    return Self.taipeiTimeFormatter.string(
+                        from: Date(timeIntervalSince1970: seconds))
+                }
+            }
+            if let text = value as? String, !text.isEmpty {
+                if text.range(of: #"^\d{1,2}:\d{2}"#,
+                              options: .regularExpression) != nil {
+                    return String(text.prefix(5))
+                }
+                if let date = ISO8601DateFormatter().date(from: text) {
+                    return Self.taipeiTimeFormatter.string(from: date)
+                }
+            }
+        }
+        return ""
+    }
+
+    private static let taipeiTimeFormatter: DateFormatter = {
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.timeZone = TimeZone(identifier: "Asia/Taipei")
+        formatter.dateFormat = "HH:mm"
+        return formatter
+    }()
+
     func publishCommunity(title: String, place: String,
-                          point: CoordinatePoint?) async throws {
+                          point: CoordinatePoint?,
+                          category: String = "",
+                          sharerID: String = "",
+                          bloomTime: String = "") async throws {
         var body: [String: Any] = ["title": title, "place": place]
         if let point {
             body["lat"] = point.latitude
             body["lng"] = point.longitude
         }
+        if !category.isEmpty { body["category"] = category }
+        if !sharerID.isEmpty {
+            body["sharerID"] = sharerID
+            body["publisher"] = sharerID
+        }
+        if !bloomTime.isEmpty { body["bloomTime"] = bloomTime }
         _ = try await request(path: "/api/ios-mobile/community",
                               method: "POST", jsonBody: body)
     }

@@ -43,8 +43,12 @@ struct RootView: View {
             }
             let name = deepLink.importedLabel.isEmpty
                 ? "偏移路線" : deepLink.importedLabel
-            // 偏移網址偵測後動作：每次詢問／一般路徑／跳躍路徑。
+            // 偏移網址偵測後動作：每次詢問／一般路徑／跳躍路徑／無動作。
             switch ClipboardSettings.offsetAction {
+            case "無動作":
+                // 教學：選無動作，官網進來的偏移網址不跳、不跑。
+                appState.statusMessage = "偏移網址偵測後動作設為無動作，未載入。"
+                return
             case "一般路徑":
                 appState.loadPoints(points, name: name, mode: .flower)
             case "跳躍路徑":

@@ -40,6 +40,7 @@ final class AppState: ObservableObject {
     // MARK: - 載入路線
 
     func loadRoute(_ route: SavedRoute, switchToMap: Bool = true) {
+        store.markUsed(id: route.id)
         engine.load(points: route.points, name: route.name, mode: route.mode)
         statusMessage = "已載入「\(route.name)」\(route.points.count) 點"
         if switchToMap { selectedTab = 0 }
@@ -110,6 +111,8 @@ final class AppState: ObservableObject {
             // 原版：偏移網址、幻影網址直接打開。
             handlePhantomCode(code)
         case .offset:
+            // 教學：偏移動作選「無動作」時，複製的偏移網址也不理。
+            if ClipboardSettings.offsetAction == "無動作" { return }
             // 偏移網址交給 DeepLinkHandler 流程（由 RootView 轉交），
             // 這裡先存入 pending 讓畫面處理。
             pendingClipboard = detection
