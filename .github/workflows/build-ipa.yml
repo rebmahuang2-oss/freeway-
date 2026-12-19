@@ -57,11 +57,11 @@ jobs:
         run: |
           set -o pipefail
           xcodebuild archive \
-            -project VirtualLoc.xcodeproj \
-            -scheme VirtualLoc \
+            -project FreeWay.xcodeproj \
+            -scheme FreeWay \
             -configuration Release \
             -sdk iphoneos \
-            -archivePath build/VirtualLoc.xcarchive \
+            -archivePath build/FreeWay.xcarchive \
             CODE_SIGNING_ALLOWED=NO \
             CODE_SIGNING_REQUIRED=NO \
             CODE_SIGN_IDENTITY="" 2>&1 | tee xcodebuild.log
@@ -69,14 +69,14 @@ jobs:
       - name: Package IPA
         run: |
           mkdir -p build/Payload
-          cp -R build/VirtualLoc.xcarchive/Products/Applications/VirtualLoc.app build/Payload/
+          cp -R build/FreeWay.xcarchive/Products/Applications/FreeWay.app build/Payload/
           cd build
-          zip -qr VirtualLoc.ipa Payload
+          zip -qr FreeWay.ipa Payload
 
       - uses: actions/upload-artifact@v4
         with:
-          name: VirtualLoc-ipa
-          path: build/VirtualLoc.ipa
+          name: FreeWay-ipa
+          path: build/FreeWay.ipa
 
       - name: Upload logs on failure
         if: failure()
