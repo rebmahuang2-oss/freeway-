@@ -13,10 +13,11 @@
 - 主畫面：搜尋（座標或地點搜尋）、狀態列、模式列、恢復 GPS、資訊卡
   （上一點／下一點／開始／暫停、速度 −/+、跳躍設定、刪除、儲存／複製座標）
 - 路線引擎 RouteEngine：單點／編輯／種花（循環次數，0=無限）／跳躍
-  （逐點瞬移、移動前/到點後等待、反序）／同心圓（中心+半徑+圈數產生序列）／
-  排程（時間到自動載入並開始）；速度 km/h、進度、剩餘時間、地圖標記與路線
+  （逐點瞬移、移動前/到點後等待、反序）；速度 km/h、進度、剩餘時間、
+  地圖標記與路線。模式列只剩 單點／編輯／種花／跳躍 四項
+  （2026-12-19 依使用者指示刪除同心圓與排程功能）
 - 資料夾／路線庫：本地儲存（Application Support/FreeWay/library.json）、
-  新增／刪除／最愛／載入、座標文字匯入（每行「緯度,經度」）、地標、排程管理
+  新增／刪除／最愛／載入、座標文字匯入（每行「緯度,經度」）、地標
 - 配對檔案匯入驗證：只接受 Remote pairing plist（public_key/private_key/
   identifier/alt_irk），拒絕 SideStore Lockdown 檔；存到
   FreeWayPrivatePairing/remote.plist，失敗保留原配對；設定顯示狀態與匯入時間
@@ -114,3 +115,23 @@ tunnel 不能內建在 FreeWay 裡，必須另外安裝 **LocalDevVPN**（App St
 
 注意：模擬定位只在連線保持期間有效，App 被系統結束或 LocalDevVPN
 斷開後 iOS 會自動還原。以上流程尚未經雲端編譯與實機驗證。
+
+## 2026-12-19 實機回報修正
+- 主畫面：狀態列與模式列改為整塊膠囊半透明底、等分、文字單行縮放不換行；
+  資訊卡文字單行、右側避開直式分頁，不再直排/截斷。
+- 啾遊 426 ios_mobile_access_denied：查原版 strings 確認有
+  /api/ios-mobile/register、capabilities、identity/、license/* 端點，
+  身分存 Keychain（app.freeway.mobile.cloud-identity-v1），無 Authorization/
+  User-Agent 字串，X- headers 只有幻影的兩個。已實作首次先 register
+  （deviceId+版本1.2.1/build161）、之後請求帶身分與版本、426 時清身分
+  重新 register 重試一次，錯誤改友善文字。register 欄位與 token 傳遞位置
+  為猜測，若仍 426 需真實流量確認（可能綁 license lease）。
+- 補完：懸浮資訊畫中畫 PiP（路線執行+開關開時，進背景顯示輪次/點數/剩餘時間）、
+  種花每輪參數接進引擎（走法/半徑/圈數/等待，輪次開始時間真實估算）、
+  資料夾/啾遊改 modal sheet（關閉鈕有效）、背景維持/路徑開始方式/斷線通知接線。
+  分田仍未還原，如實說明。以上均未編譯/實機驗證。
+- 刪除同心圓與排程（使用者指示）：模式列只剩單點／編輯／種花／跳躍
+  四項膠囊四等分；RouteEngine 同心圓產生、設定頁同心圓設定、資料夾
+  排程管理與 AppState 排程 watcher 全部移除。舊 library.json 相容：
+  schedules 未知欄位自動忽略，舊路線模式為同心圓／排程者降為編輯模式，
+  不會整包解碼失敗。剪貼簿「繞行一圈」保留（單圈圓周序列）。

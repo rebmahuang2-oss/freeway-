@@ -1,7 +1,7 @@
 import SwiftUI
 import UIKit
 
-// 我的資料夾：本地儲存的路線、地標、歷史紀錄與排程。
+// 我的資料夾：本地儲存的路線、地標與歷史紀錄。
 struct LibraryView: View {
     @EnvironmentObject private var appState: AppState
     @Environment(\.dismiss) private var dismiss
@@ -32,7 +32,6 @@ struct LibraryView: View {
     @State private var renameText = ""
     @State private var showSplitFieldAlert = false
     @State private var showEditMode = false
-    @State private var showScheduleEditor = false
     @State private var showAddLandmark = false
     @State private var landmarkName = ""
     @State private var landmarkCoordinateText = ""
@@ -178,33 +177,6 @@ struct LibraryView: View {
                         }
                     }
                 }
-
-                Section("排程") {
-                    ForEach(appState.store.schedules) { entry in
-                        HStack {
-                            Text(String(format: "%02d:%02d",
-                                        entry.startMinutesFromMidnight / 60,
-                                        entry.startMinutesFromMidnight % 60))
-                                .font(.headline)
-                            Text(entry.routeName)
-                            Spacer()
-                            if entry.repeatsDaily {
-                                Text("每天").font(.caption)
-                                    .foregroundStyle(.secondary)
-                            }
-                        }
-                    }
-                    .onDelete { offsets in
-                        for index in offsets {
-                            appState.store.deleteSchedule(
-                                id: appState.store.schedules[index].id)
-                        }
-                    }
-                    Button("新增排程", systemImage: "clock.badge.plus") {
-                        showScheduleEditor = true
-                    }
-                    .disabled(appState.store.routes.isEmpty)
-                }
             }
             .navigationTitle("我的資料夾")
             .navigationBarTitleDisplayMode(.inline)
@@ -241,9 +213,6 @@ struct LibraryView: View {
                 EditModeView(ids: selectedIDs) {
                     endMultiSelect()
                 }
-            }
-            .sheet(isPresented: $showScheduleEditor) {
-                ScheduleEditorView()
             }
             .sheet(isPresented: $showAddLandmark) {
                 addLandmarkSheet
@@ -757,50 +726,6 @@ private struct EditModeView: View {
                         dismiss()
                     }
                     .disabled(ids.isEmpty)
-                }
-            }
-        }
-    }
-}
-
-// MARK: - 排程編輯
-
-struct ScheduleEditorView: View {
-    @EnvironmentObject private var appState: AppState
-    @Environment(\.dismiss) private var dismiss
-    @State private var selectedRouteID: UUID?
-    @State private var startTime = Date()
-    @State private var repeatsDaily = true
-
-    var body: some View {
-        NavigationStack {
-            Form {
-                Picker("路線", selection: $selectedRouteID) {
-                    ForEach(appState.store.routes) { route in
-                        Text(route.name).tag(Optional(route.id))
-                    }
-                }
-                DatePicker("開始時間", selection: $startTime,
-                           displayedComponents: .hourAndMinute)
-                Toggle("每天重複", isOn: $repeatsDaily)
-                Button("新增排程") {
-                    guard let id = selectedRouteID ?? appState.store.routes.first?.id,
-                          let route = appState.store.route(id: id) else { return }
-                    let components = Calendar.current.dateComponents(
-                        [.hour, .minute], from: startTime)
-                    let minutes = (components.hour ?? 0) * 60
-                        + (components.minute ?? 0)
-                    appState.store.addSchedule(ScheduleEntry(
-                        routeID: route.id, routeName: route.name,
-                        startMinutesFromMidnight: minutes,
-                        repeatsDaily: repeatsDaily))
-                    dismiss()
-                }
-            }
-            .navigationTitle("新增排程")
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("取消") { dismiss() }
                 }
             }
         }

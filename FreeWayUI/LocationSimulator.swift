@@ -47,11 +47,16 @@ final class LocationSimulator: ObservableObject {
     @Published private(set) var state: State = .unpaired
     @Published private(set) var lastSentPoint: CoordinatePoint?
     @Published var lastErrorMessage: String?
+    // 背景保活（CLLocationManager）目前是否真的啟動中，設定畫面
+    // 「背景活動」欄位顯示這個實際狀態，不再只看開關。
+    @Published private(set) var isBackgroundKeeperActive = false
 
     private var backend: LocationSimulationBackend? = IdeviceBridge()
     private weak var pairingStore: PairingStore?
     private let backgroundKeeper = BackgroundLocationKeeper()
     private var connectGeneration = 0
+    // 路線執行／暫停中（AppState 依引擎狀態通知），背景維持判斷用。
+    private var routeActive = false
     // 送座標失敗（tunnel 斷線等）時通知 AppState 停路線並顯示原因。
     var onConnectionLost: ((String) -> Void)?
 
@@ -66,6 +71,31 @@ final class LocationSimulator: ObservableObject {
     }
 
     var isSimulating: Bool { state == .simulating }
+
+    // MARK: - 背景維持（設定「背景維持（路線與終點）」）
+
+    func setRouteActive(_ active: Bool) {
+        routeActive = active
+        refreshBackgroundKeepAlive()
+    }
+
+    // 開關開且（路線執行／暫停中或定位模擬中）才啟動保活；
+    // 開關關、路線停止且未模擬、或恢復 GPS 後停止。設定畫面切換
+    // 開關時 AppState 會呼叫這裡立即生效。
+    // 注意：開關關閉時切到背景 App 可能被 suspend、路線座標停送，
+    // 這是該開關的原意；懸浮 PiP 的 audio session 只在懸浮開著時
+    // 另外提供背景執行，不取代這個開關。
+    func refreshBackgroundKeepAlive() {
+        let shouldKeepAlive = BehaviorSettings.backgroundKeepAlive
+            && (routeActive || state == .simulating)
+        if shouldKeepAlive {
+            backgroundKeeper.start()
+            isBackgroundKeeperActive = true
+        } else {
+            backgroundKeeper.stop()
+            isBackgroundKeeperActive = false
+        }
+    }
 
     func attach(pairingStore: PairingStore) {
         self.pairingStore = pairingStore
@@ -103,7 +133,7 @@ final class LocationSimulator: ObservableObject {
             }
             state = .simulating
             lastErrorMessage = nil
-            backgroundKeeper.start()
+            refreshBackgroundKeepAlive()
             // 補送連線前已 emit 的座標（單點/跳躍模式只 emit 一次，
             // 不補送的話畫面顯示模擬中但系統定位不動）。
             if let point = lastSentPoint {
@@ -111,8 +141,8 @@ final class LocationSimulator: ObservableObject {
             }
         } catch {
             guard generation == connectGeneration else { return }
-            backgroundKeeper.stop()
             state = .unavailable(error.localizedDescription)
+            refreshBackgroundKeepAlive()
             lastErrorMessage = error.localizedDescription
         }
     }
@@ -129,7 +159,9 @@ final class LocationSimulator: ObservableObject {
                 // 不吞錯誤：斷線就如實顯示，否則使用者以為還在模擬。
                 self.state = .unavailable(error.localizedDescription)
                 self.lastErrorMessage = error.localizedDescription
-                self.backgroundKeeper.stop()
+                self.refreshBackgroundKeepAlive()
+                // AppState 收到後會停路線並 setRouteActive(false)，
+                // 保活隨之停止；斷線通知也由 AppState 發。
                 self.onConnectionLost?(error.localizedDescription)
             }
         }
@@ -150,9 +182,11 @@ final class LocationSimulator: ObservableObject {
             }
             await backend.disconnect()
         }
-        backgroundKeeper.stop()
+        // 恢復 GPS 結束這次背景活動（設定畫面說明文字的行為）。
+        routeActive = false
         lastSentPoint = nil
         state = (pairingStore?.hasPairing == true) ? .paired : .unpaired
+        refreshBackgroundKeepAlive()
         return cleared
     }
 }

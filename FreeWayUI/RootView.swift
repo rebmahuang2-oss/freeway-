@@ -9,14 +9,56 @@ struct RootView: View {
     private let tabs = [("地圖", "map.fill"), ("資料夾", "folder"),
                         ("啾遊", "person.2"), ("幻影", "eye.slash")]
 
+    // 資料夾／啾遊改 modal sheet 呈現，讓兩頁的「關閉」dismiss 有效
+    // （原本 inline 切換，dismiss 沒有可關的呈現層）。呈現狀態仍由
+    // selectedTab 驅動：點右側分頁設 1／2 跳 sheet；關閉、下拉或
+    // 載入路線把 selectedTab 設回 0 都會收起 sheet 回到地圖。
+    private enum RootSheet: Identifiable {
+        case library
+        case community
+        var id: Int { self == .library ? 1 : 2 }
+    }
+
+    private var rootSheetBinding: Binding<RootSheet?> {
+        Binding(
+            get: {
+                switch appState.selectedTab {
+                case 1: return .library
+                case 2: return .community
+                default: return nil
+                }
+            },
+            set: { sheet in
+                if sheet == nil, appState.selectedTab == 1
+                    || appState.selectedTab == 2 {
+                    appState.selectedTab = 0
+                }
+            })
+    }
+
+    // 路徑開始方式「詢問」：引擎已有進度時 start() 設
+    // pendingStartChoice，這裡跳出重新開始／接續選擇。
+    private var startChoiceBinding: Binding<Bool> {
+        Binding(
+            get: { appState.engine.pendingStartChoice },
+            set: { presented in
+                if !presented, appState.engine.pendingStartChoice {
+                    appState.engine.cancelPendingStartChoice()
+                }
+            })
+    }
+
     var body: some View {
         ZStack(alignment: .trailing) {
+            // 懸浮資訊 PiP 的 display layer host：放在主畫面後方被
+            // 地圖蓋住（16:9 尺寸供 PiP 視窗比例），不改變外觀。
+            FloatingPiPHostView(controller: appState.floatingPiP)
+                .frame(width: 320, height: 180)
+                .allowsHitTesting(false)
             Group {
                 switch appState.selectedTab {
-                case 0: MapHomeView(showSettings: $showSettings)
-                case 1: LibraryView()
-                case 2: CommunityView()
-                default: PhantomView()
+                case 3: PhantomView()
+                default: MapHomeView(showSettings: $showSettings)
                 }
             }
             VStack(spacing: 18) {
@@ -36,6 +78,23 @@ struct RootView: View {
             .offset(y: 120)
         }
         .sheet(isPresented: $showSettings) { SettingsView() }
+        .sheet(item: rootSheetBinding) { sheet in
+            switch sheet {
+            case .library: LibraryView()
+            case .community: CommunityView()
+            }
+        }
+        .confirmationDialog("路徑已有進度",
+                            isPresented: startChoiceBinding,
+                            titleVisibility: .visible) {
+            Button("重新開始") { appState.engine.startFromBeginning() }
+            Button("接續") { appState.engine.startContinuing() }
+            Button("取消", role: .cancel) {
+                appState.engine.cancelPendingStartChoice()
+            }
+        } message: {
+            Text("要從頭開始，還是接續目前進度？")
+        }
         .onChange(of: deepLink.importGeneration) { _, _ in
             guard !deepLink.importedPoints.isEmpty else { return }
             let points = deepLink.importedPoints.map {

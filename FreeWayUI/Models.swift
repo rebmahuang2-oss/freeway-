@@ -32,8 +32,6 @@ enum RouteMode: String, CaseIterable, Codable {
     case edit = "編輯"
     case flower = "種花"
     case jump = "跳躍"
-    case concentric = "同心圓"
-    case schedule = "排程"
 }
 
 struct SavedRoute: Codable, Identifiable, Equatable {
@@ -68,7 +66,10 @@ struct SavedRoute: Codable, Identifiable, Equatable {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         id = try c.decode(UUID.self, forKey: .id)
         name = try c.decode(String.self, forKey: .name)
-        mode = try c.decode(RouteMode.self, forKey: .mode)
+        // 舊版 library.json 可能有已刪除的模式（同心圓／排程），
+        // 解不出來時降為編輯模式，不要讓整包路線庫解碼失敗。
+        let modeRaw = try c.decodeIfPresent(String.self, forKey: .mode) ?? ""
+        mode = RouteMode(rawValue: modeRaw) ?? .edit
         points = try c.decode([CoordinatePoint].self, forKey: .points)
         isFavorite = try c.decodeIfPresent(Bool.self, forKey: .isFavorite) ?? false
         createdAt = try c.decodeIfPresent(Date.self, forKey: .createdAt) ?? Date()
@@ -95,23 +96,6 @@ struct Landmark: Codable, Identifiable, Equatable {
         self.name = name
         self.point = point
         self.createdAt = createdAt
-    }
-}
-
-struct ScheduleEntry: Codable, Identifiable, Equatable {
-    var id: UUID
-    var routeID: UUID
-    var routeName: String
-    var startMinutesFromMidnight: Int
-    var repeatsDaily: Bool
-
-    init(id: UUID = UUID(), routeID: UUID, routeName: String,
-         startMinutesFromMidnight: Int, repeatsDaily: Bool = true) {
-        self.id = id
-        self.routeID = routeID
-        self.routeName = routeName
-        self.startMinutesFromMidnight = startMinutesFromMidnight
-        self.repeatsDaily = repeatsDaily
     }
 }
 

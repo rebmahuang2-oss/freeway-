@@ -6,14 +6,14 @@ import Combine
 final class RouteStore: ObservableObject {
     @Published private(set) var routes: [SavedRoute] = []
     @Published private(set) var landmarks: [Landmark] = []
-    @Published private(set) var schedules: [ScheduleEntry] = []
     @Published private(set) var folders: [String] = []
     @Published private(set) var history: [HistoryEntry] = []
 
     private struct LibraryFile: Codable {
         var routes: [SavedRoute]
         var landmarks: [Landmark]
-        var schedules: [ScheduleEntry]
+        // 舊版 library.json 的 schedules 欄位不在此宣告，
+        // Codable 會自動忽略未知欄位，不影響解碼。
         var folders: [String]?
         var history: [HistoryEntry]?
     }
@@ -35,15 +35,13 @@ final class RouteStore: ObservableObject {
         else { return }
         routes = file.routes
         landmarks = file.landmarks
-        schedules = file.schedules
         folders = file.folders ?? []
         history = file.history ?? []
     }
 
     private func saveToDisk() {
         let file = LibraryFile(routes: routes, landmarks: landmarks,
-                               schedules: schedules, folders: folders,
-                               history: history)
+                               folders: folders, history: history)
         guard let data = try? JSONEncoder().encode(file) else { return }
         try? data.write(to: fileURL, options: .atomic)
     }
@@ -59,7 +57,6 @@ final class RouteStore: ObservableObject {
 
     func deleteRoute(id: UUID) {
         routes.removeAll { $0.id == id }
-        schedules.removeAll { $0.routeID == id }
         saveToDisk()
     }
 
@@ -131,7 +128,6 @@ final class RouteStore: ObservableObject {
 
     func deleteRoutes(ids: Set<UUID>) {
         routes.removeAll { ids.contains($0.id) }
-        schedules.removeAll { ids.contains($0.routeID) }
         saveToDisk()
     }
 
@@ -161,17 +157,6 @@ final class RouteStore: ObservableObject {
                                     pointCount: routes[i].points.count,
                                     routeID: id), at: 0)
         history = Array(history.prefix(100))
-        saveToDisk()
-    }
-
-    func addSchedule(_ entry: ScheduleEntry) {
-        schedules.append(entry)
-        schedules.sort { $0.startMinutesFromMidnight < $1.startMinutesFromMidnight }
-        saveToDisk()
-    }
-
-    func deleteSchedule(id: UUID) {
-        schedules.removeAll { $0.id == id }
         saveToDisk()
     }
 }

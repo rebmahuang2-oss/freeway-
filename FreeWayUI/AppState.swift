@@ -1,6 +1,29 @@
 import Foundation
 import Combine
 import UIKit
+import UserNotifications
+
+// 設定畫面的 @AppStorage 開關（SettingsView）。@AppStorage 的預設值
+// 在使用者第一次切換前不會寫入 UserDefaults，所以讀取時要用
+// object(forKey:) 判斷未設定並套用與設定畫面相同的預設值，
+// 不能直接 bool(forKey:)（未設定會回傳 false，與預設開相反）。
+enum BehaviorSettings {
+    static var backgroundKeepAlive: Bool {
+        UserDefaults.standard.object(
+            forKey: "settings.backgroundKeepAlive") as? Bool ?? true
+    }
+    static var floatingEnabled: Bool {
+        UserDefaults.standard.object(
+            forKey: "floating.enabled") as? Bool ?? true
+    }
+    static var notifyOnDisconnect: Bool {
+        UserDefaults.standard.object(
+            forKey: "notify.disconnect") as? Bool ?? true
+    }
+    static var routeStartMode: String {
+        UserDefaults.standard.string(forKey: "route.startMode") ?? "詢問"
+    }
+}
 
 // 中央狀態：把路線引擎、路線庫、配對、定位模擬、剪貼簿偵測接在一起。
 @MainActor
@@ -9,14 +32,14 @@ final class AppState: ObservableObject {
     let store = RouteStore()
     let pairing = PairingStore()
     let simulator = LocationSimulator()
+    let floatingPiP = FloatingInfoPiPController()
 
     @Published var statusMessage: String?
     @Published var pendingClipboard: ClipboardDetection?
     @Published var selectedTab: Int = 0
 
     private var cancellables: Set<AnyCancellable> = []
-    private var scheduleTimer: Timer?
-    private var lastScheduleMinuteFired: Int = -1
+    private var didRequestNotificationAuthorization = false
 
     init() {
         simulator.attach(pairingStore: pairing)
@@ -24,9 +47,51 @@ final class AppState: ObservableObject {
             self?.simulator.setCoordinate(point)
         }
         simulator.onConnectionLost = { [weak self] message in
-            self?.engine.stop()
-            self?.statusMessage = "定位連線中斷：\(message)"
+            guard let self else { return }
+            self.engine.stop()
+            self.simulator.setRouteActive(false)
+            self.floatingPiP.stop()
+            self.statusMessage = "定位連線中斷：\(message)"
+            self.notifyDisconnectIfEnabled(message: message)
         }
+        // 懸浮資訊 PiP：內容讀引擎即時狀態；PiP 視窗按暫停就暫停引擎
+        // （暫停後 PiP 依 handleEngineState 收起）。
+        floatingPiP.snapshotProvider = { [weak self] in
+            guard let self else {
+                return FloatingInfoSnapshot(
+                    routeName: "", modeText: "—", roundText: "—",
+                    pointText: "0 / 0", remainingText: "0 秒",
+                    isRunning: false)
+            }
+            let engine = self.engine
+            return FloatingInfoSnapshot(
+                routeName: engine.routeName,
+                modeText: engine.mode.rawValue,
+                roundText: engine.currentRoundText,
+                pointText: engine.points.isEmpty
+                    ? "0 / 0"
+                    : "\(min(engine.currentIndex + 1, engine.points.count))"
+                        + " / \(engine.points.count)",
+                remainingText: engine.remainingText,
+                isRunning: engine.isRunning)
+        }
+        floatingPiP.onSetPlaying = { [weak self] playing in
+            guard let self else { return }
+            if playing {
+                self.engine.startContinuing()
+            } else {
+                self.engine.pause()
+            }
+        }
+        floatingPiP.onError = { [weak self] message in
+            self?.statusMessage = message
+        }
+        // 引擎狀態變化：背景維持、懸浮 PiP、斷線通知權限的接線點。
+        engine.$state
+            .sink { [weak self] state in
+                Task { @MainActor in self?.handleEngineState(state) }
+            }
+            .store(in: &cancellables)
         // 子物件變化時通知畫面更新。
         for publisher in [engine.objectWillChange, store.objectWillChange,
                           pairing.objectWillChange, simulator.objectWillChange] {
@@ -34,7 +99,6 @@ final class AppState: ObservableObject {
                 .sink { [weak self] _ in self?.objectWillChange.send() }
                 .store(in: &cancellables)
         }
-        startScheduleWatcher()
     }
 
     // MARK: - 載入路線
@@ -59,9 +123,81 @@ final class AppState: ObservableObject {
         statusMessage = "已儲存到資料夾"
     }
 
+    // MARK: - 行為設定接線（背景維持／懸浮／斷線通知）
+
+    private func handleEngineState(_ state: RouteEngine.PlaybackState) {
+        // 背景維持：路線執行或暫停中視為需要保活（實際是否啟動還看
+        // 設定開關，見 LocationSimulator.refreshBackgroundKeepAlive）。
+        simulator.setRouteActive(state == .running || state == .paused)
+        if state == .running {
+            requestNotificationAuthorizationIfNeeded()
+            if BehaviorSettings.floatingEnabled {
+                floatingPiP.prepare()
+            }
+        } else {
+            // 暫停／停止／完成／清除：懸浮資訊收起。
+            floatingPiP.stop()
+        }
+    }
+
+    // 設定畫面切換「懸浮資訊」時呼叫。
+    func applyFloatingSetting() {
+        if BehaviorSettings.floatingEnabled, engine.isRunning {
+            floatingPiP.prepare()
+        } else if !BehaviorSettings.floatingEnabled {
+            floatingPiP.stop()
+        }
+    }
+
+    // 設定畫面切換「背景維持」時呼叫。
+    func applyBackgroundKeepAliveSetting() {
+        simulator.refreshBackgroundKeepAlive()
+    }
+
+    // 斷線通知開著且權限未決定時，在路線開始（前景）先請求權限；
+    // 等到真的斷線（多半在背景）才請求就來不及跳系統詢問。
+    private func requestNotificationAuthorizationIfNeeded() {
+        guard BehaviorSettings.notifyOnDisconnect,
+              !didRequestNotificationAuthorization else { return }
+        didRequestNotificationAuthorization = true
+        Task {
+            let center = UNUserNotificationCenter.current()
+            let settings = await center.notificationSettings()
+            if settings.authorizationStatus == .notDetermined {
+                _ = try? await center.requestAuthorization(
+                    options: [.alert, .sound, .badge])
+            }
+        }
+    }
+
+    // 連線中斷本地通知：開關開且系統已允許通知才發；每次斷線只發
+    // 一次（simulator 只在狀態轉為無法連線時回呼一次）。
+    private func notifyDisconnectIfEnabled(message: String) {
+        guard BehaviorSettings.notifyOnDisconnect else { return }
+        Task {
+            let center = UNUserNotificationCenter.current()
+            let settings = await center.notificationSettings()
+            switch settings.authorizationStatus {
+            case .authorized, .provisional, .ephemeral:
+                break
+            default:
+                return
+            }
+            let content = UNMutableNotificationContent()
+            content.title = "飛躍定位連線中斷"
+            content.body = message
+            content.sound = .default
+            let request = UNNotificationRequest(
+                identifier: "freeway.disconnect.\(UUID().uuidString)",
+                content: content, trigger: nil)
+            try? await center.add(request)
+        }
+    }
+
     // 恢復 GPS：停止路線並清除模擬座標。
     func restoreGPS() {
         engine.stop()
+        floatingPiP.stop()
         Task {
             let cleared = await simulator.restoreGPS()
             statusMessage = cleared
@@ -169,28 +305,5 @@ final class AppState: ObservableObject {
         default:
             break // 無動作
         }
-    }
-
-    // MARK: - 排程
-
-    private func startScheduleWatcher() {
-        scheduleTimer = Timer.scheduledTimer(withTimeInterval: 20,
-                                             repeats: true) { [weak self] _ in
-            Task { @MainActor in self?.checkSchedules() }
-        }
-    }
-
-    private func checkSchedules() {
-        let now = Calendar.current.dateComponents([.hour, .minute], from: Date())
-        guard let hour = now.hour, let minute = now.minute else { return }
-        let minuteOfDay = hour * 60 + minute
-        guard minuteOfDay != lastScheduleMinuteFired else { return }
-        guard let entry = store.schedules.first(where: {
-            $0.startMinutesFromMidnight == minuteOfDay
-        }), let route = store.route(id: entry.routeID) else { return }
-        lastScheduleMinuteFired = minuteOfDay
-        loadRoute(route)
-        engine.start()
-        statusMessage = "排程開始：「\(route.name)」"
     }
 }

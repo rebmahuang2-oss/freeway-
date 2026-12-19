@@ -32,17 +32,22 @@ struct SettingsView: View {
 
                 Section {
                     Toggle("背景維持（路線與終點）", isOn: $backgroundKeepAlive)
+                        .onChange(of: backgroundKeepAlive) { _, _ in
+                            appState.applyBackgroundKeepAliveSetting()
+                        }
                     NavigationLink {
                         BackgroundGuideView()
                     } label: {
                         Text("背景使用引導")
                     }
                     LabeledContent("背景活動",
-                                   value: backgroundKeepAlive ? "已建立" : "未建立")
+                                   value: appState.simulator
+                                       .isBackgroundKeeperActive
+                                       ? "已建立" : "未建立")
                 } header: {
                     Text("背景維持")
                 } footer: {
-                    Text("開關會記住，下次不用重開。恢復 GPS 會結束這次背景活動，iOS 也可能中止活動。")
+                    Text("開關會記住，下次不用重開。開啟且路線執行中或定位模擬中時建立背景活動；恢復 GPS 會結束這次背景活動，iOS 也可能中止活動。關閉時切到背景，路線可能被系統暫停。")
                 }
 
                 Section {
@@ -189,6 +194,16 @@ private struct RouteReminderSettingsView: View {
 
             Section {
                 Toggle("連線中斷時通知", isOn: $notifyOnDisconnect)
+                    .onChange(of: notifyOnDisconnect) { _, enabled in
+                        if enabled {
+                            Task {
+                                _ = try? await UNUserNotificationCenter
+                                    .current().requestAuthorization(
+                                        options: [.alert, .sound, .badge])
+                                await refreshAuthStatus()
+                            }
+                        }
+                    }
                 Text(authExplanation)
                     .font(.caption)
                     .foregroundStyle(.secondary)
@@ -221,18 +236,23 @@ private struct RouteReminderSettingsView: View {
     }
 }
 
-// 懸浮與小提示：懸浮資訊開關（畫中畫實作尚未做，這裡只存設定）。
+// 懸浮與小提示：懸浮資訊開關（畫中畫實作見 FloatingInfoPiP.swift，
+// AppState 依引擎狀態啟用／收起；這裡切換立即生效）。
 private struct FloatingSettingsView: View {
+    @EnvironmentObject private var appState: AppState
     @AppStorage("floating.enabled") private var floatingEnabled = true
 
     var body: some View {
         Form {
             Section {
                 Toggle("懸浮資訊", isOn: $floatingEnabled)
+                    .onChange(of: floatingEnabled) { _, _ in
+                        appState.applyFloatingSetting()
+                    }
             } header: {
                 Text("懸浮資訊")
             } footer: {
-                Text("開啟後，路徑開始執行才會在滑出飛躍或切換其他 App 時顯示懸浮資訊；暫停時保留，停止／完成或清除路徑後收起，回到飛躍即收起，設定會記住。請允許 iPhone 設定 → 一般 → 畫中畫 → 自動開始畫中畫。懸浮只顯示資訊；路徑背景執行仍使用設定第一層的「背景維持」。")
+                Text("開啟後，路徑開始執行才會在滑出飛躍或切換其他 App 時顯示懸浮資訊（模式／輪次／目前點／剩餘時間）；暫停、停止／完成或清除路徑後收起，回到飛躍即收起，設定會記住。請允許 iPhone 設定 → 一般 → 畫中畫 → 自動開始畫中畫。懸浮只顯示資訊；路徑背景執行仍使用設定第一層的「背景維持」。")
             }
         }
         .navigationTitle("懸浮與小提示")
@@ -324,7 +344,6 @@ private struct PhoneConnectionSettingsView: View {
             Section("路線設定") {
                 NavigationLink("種花路線設定") { FlowerSettingsView() }
                 NavigationLink("跳躍路徑設定") { JumpSettingsView() }
-                NavigationLink("同心圓設定") { ConcentricSettingsView() }
             }
         }
         .navigationTitle("手機與連線")
@@ -389,33 +408,6 @@ struct JumpSettingsView: View {
             }
         }
         .navigationTitle("跳躍路徑設定")
-    }
-}
-
-struct ConcentricSettingsView: View {
-    @EnvironmentObject private var appState: AppState
-
-    var body: some View {
-        Form {
-            Section("同心圓") {
-                LabeledContent("半徑",
-                               value: "\(Int(appState.engine.concentricRadiusMeters)) 公尺")
-                Slider(value: appState.engineBinding(\.concentricRadiusMeters),
-                       in: 20...1000, step: 10)
-                Stepper("圈數：\(appState.engine.concentricRings)",
-                        value: appState.engineBinding(\.concentricRings), in: 1...20)
-                Button("以目前位置產生同心圓") {
-                    if let center = appState.engine.currentPosition
-                        ?? appState.engine.points.first {
-                        appState.engine.loadConcentric(center: center)
-                        appState.selectedTab = 0
-                    } else {
-                        appState.statusMessage = "請先載入一個座標作為中心。"
-                    }
-                }
-            }
-        }
-        .navigationTitle("同心圓設定")
     }
 }
 

@@ -13,6 +13,29 @@ import Foundation
 // 寬鬆解碼（多種常見欄位名都接受），實際格式需用真實帳號流量驗證；
 // 若伺服器要求授權（license/identity 綁定），未授權時會回錯誤，
 // UI 會如實顯示，不會假裝載入成功。
+//
+// 身分驗證（2026-12-19 實機啾遊回 426 ios_mobile_access_denied 後查原版）：
+// 原 IPA strings 證據：
+//   - X- 開頭 header 只有 X-Phantom-Protocol / X-Phantom-Public-Key；
+//     無 Authorization、無 User-Agent 字串 → 身分不是走標準授權 header。
+//   - 端點有 /api/ios-mobile/register、/api/ios-mobile/capabilities、
+//     /api/ios-mobile/identity/、/api/ios-mobile/license/status 等；
+//     register 旁有字串 "freeway-ios-mobile:"、
+//     "fwCloudIdentityEstablished"、Keychain service
+//     "app.freeway.mobile.cloud-identity-v1"、
+//     "FreeWayIdentity/recovery-v1.json"。
+//   - 型別：PhantomClient.cloudIdentity() -> Identity、
+//     MobileModel.refreshLicense(activate:redeemCode:)、LicenseReceipt /
+//     LicenseLease（欄位名 token / expiresAt / receipt / leaseUntil）、
+//     AppIdentity（更新檢查用，含 version / build）。
+//   - CryptoKit 只用 SHA256 + AES.GCM，無非對稱簽章 → 身分應是
+//     register 發給的對稱 token/識別，存 Keychain 後隨請求帶上。
+// 猜測（無法從 strings 確認，需真實流量驗證）：register 的請求/回應欄位、
+// token 隨請求傳遞的位置（header 名 / query / body）。以下寬鬆實作：
+// 首次先 POST register（帶 deviceId + 版本 1.2.1 / build 161），
+// 回應寬鬆撈 token/identityId/clientId 存起來，之後每個請求同時帶
+// 版本與身分 header + query；收到 426 會清掉身分、重新 register 後重試一次。
+// 若猜測錯誤，仍會回 426，UI 顯示友善訊息，不假裝成功。
 struct GroupRoom: Identifiable, Equatable {
     var id: String
     var name: String
@@ -38,13 +61,17 @@ struct CommunityMushroom: Identifiable, Equatable {
 
 enum APIError: LocalizedError {
     case http(Int, String)
+    case accessDenied          // 426 ios_mobile_access_denied
     case decoding
     case transport(String)
 
+    // 只給使用者友善文字，不丟 raw JSON（body 僅供內部判斷）。
     var errorDescription: String? {
         switch self {
-        case .http(let code, let body):
-            return "伺服器回應 \(code)\(body.isEmpty ? "" : "：\(body)")"
+        case .accessDenied:
+            return "身分驗證未通過，請稍後再試。"
+        case .http(let code, _):
+            return "伺服器回應 \(code)，請稍後再試。"
         case .decoding:
             return "伺服器回應格式無法解析（協定欄位待驗證）。"
         case .transport(let message):
@@ -58,16 +85,171 @@ final class APIClient {
     let baseURL = URL(string: "https://mushgo-control.coco394.workers.dev")!
     let groupSocketURL = URL(string: "wss://mushgo-control.coco394.workers.dev/api/group/socket")!
 
+    // 原版已知值（Info.plist / MobileReleases.json）。
+    static let appVersion = "1.2.1"
+    static let appBuild = 161
+    static let bundleID = "app.freeway.mobile.prototype"
+
     private init() {}
+
+    // MARK: - 雲端身分（register / identity，格式為猜測，見檔頭註解）
+
+    // key 名沿用原版字串：fwCloudIdentityEstablished 為原版旗標名；
+    // 其餘以原版 Keychain service 名為前綴（重製版先存 UserDefaults）。
+    private enum IdentityKey {
+        static let established = "fwCloudIdentityEstablished"
+        static let deviceID = "app.freeway.mobile.cloud-identity-v1.deviceId"
+        static let token = "app.freeway.mobile.cloud-identity-v1.token"
+        static let identityID = "app.freeway.mobile.cloud-identity-v1.identityId"
+    }
+
+    private var identityAttemptedThisLaunch = false
+
+    private var deviceID: String {
+        if let existing = UserDefaults.standard.string(forKey: IdentityKey.deviceID) {
+            return existing
+        }
+        let generated = UUID().uuidString
+        UserDefaults.standard.set(generated, forKey: IdentityKey.deviceID)
+        return generated
+    }
+
+    private var identityToken: String? {
+        UserDefaults.standard.string(forKey: IdentityKey.token)
+    }
+
+    private var identityID: String? {
+        UserDefaults.standard.string(forKey: IdentityKey.identityID)
+    }
+
+    private var identityEstablished: Bool {
+        UserDefaults.standard.bool(forKey: IdentityKey.established)
+    }
+
+    // 首次需要時先 register 取得身分；失敗不擋下後續請求，
+    // 讓真正的端點錯誤如實浮現（每啟動最多自動試一次，426 時強制重試）。
+    private func ensureIdentity(force: Bool = false) async {
+        if identityEstablished && !force { return }
+        if identityAttemptedThisLaunch && !force { return }
+        identityAttemptedThisLaunch = true
+        // 猜測欄位：原版字串確認有 deviceId / version / build / capabilities。
+        let os = ProcessInfo.processInfo.operatingSystemVersion
+        let body: [String: Any] = [
+            "deviceId": deviceID,
+            "version": Self.appVersion,
+            "build": Self.appBuild,
+            "platform": "ios",
+            "bundleId": Self.bundleID,
+            "osVersion": "\(os.majorVersion).\(os.minorVersion).\(os.patchVersion)",
+            "capabilities": ["community", "group", "phantom", "route"],
+        ]
+        guard let data = try? await rawRequest(
+                path: "/api/ios-mobile/register", method: "POST",
+                jsonBody: body, includeIdentity: false),
+              let object = try? JSONSerialization.jsonObject(with: data)
+                as? [String: Any] else { return }
+        // 寬鬆撈身分欄位（可能巢狀在 identity/data 裡）。
+        let scopes = [object,
+                      object["identity"] as? [String: Any],
+                      object["data"] as? [String: Any]].compactMap { $0 }
+        for scope in scopes {
+            if let token = scope["token"] as? String
+                ?? scope["accessToken"] as? String, !token.isEmpty {
+                UserDefaults.standard.set(token, forKey: IdentityKey.token)
+            }
+            if let id = scope["identityId"] as? String
+                ?? scope["identityID"] as? String
+                ?? scope["clientId"] as? String
+                ?? scope["id"] as? String, !id.isEmpty {
+                UserDefaults.standard.set(id, forKey: IdentityKey.identityID)
+            }
+        }
+        UserDefaults.standard.set(true, forKey: IdentityKey.established)
+    }
+
+    private func clearIdentity() {
+        UserDefaults.standard.set(false, forKey: IdentityKey.established)
+        UserDefaults.standard.removeObject(forKey: IdentityKey.token)
+        UserDefaults.standard.removeObject(forKey: IdentityKey.identityID)
+    }
+
+    // MARK: - 請求核心
 
     private func request(path: String, method: String = "GET",
                          jsonBody: [String: Any]? = nil) async throws -> Data {
-        var req = URLRequest(url: baseURL.appendingPathComponent(path))
+        await ensureIdentity()
+        do {
+            return try await rawRequest(path: path, method: method,
+                                        jsonBody: jsonBody,
+                                        includeIdentity: true)
+        } catch APIError.accessDenied {
+            // 身分被拒：清掉舊身分、重新 register 後重試一次。
+            clearIdentity()
+            await ensureIdentity(force: true)
+            return try await rawRequest(path: path, method: method,
+                                        jsonBody: jsonBody,
+                                        includeIdentity: true)
+        }
+    }
+
+    private func rawRequest(path: String, method: String,
+                            jsonBody: [String: Any]?,
+                            includeIdentity: Bool) async throws -> Data {
+        var components = URLComponents(
+            url: baseURL.appendingPathComponent(path),
+            resolvingAgainstBaseURL: false)!
+        if includeIdentity {
+            // 猜測：身分/版本也可能走 query，一併帶上（伺服器通常忽略多餘參數）。
+            var query = [
+                URLQueryItem(name: "deviceId", value: deviceID),
+                URLQueryItem(name: "version", value: Self.appVersion),
+                URLQueryItem(name: "build", value: String(Self.appBuild)),
+            ]
+            if let identityID {
+                query.append(URLQueryItem(name: "identityId", value: identityID))
+            }
+            if let identityToken {
+                query.append(URLQueryItem(name: "token", value: identityToken))
+            }
+            components.queryItems = query
+        }
+        var req = URLRequest(url: components.url!)
         req.httpMethod = method
         req.setValue("application/json", forHTTPHeaderField: "Accept")
+        // 猜測 header：原版無 User-Agent / 版本 header 字串，
+        // 但 426 訊息明言「身分或版本未通過驗證」，故把已知版本帶上。
+        let os = ProcessInfo.processInfo.operatingSystemVersion
+        req.setValue("FreeWayMobile/\(Self.appVersion) (build \(Self.appBuild); iPhone; iOS \(os.majorVersion).\(os.minorVersion))",
+                     forHTTPHeaderField: "User-Agent")
+        req.setValue(Self.appVersion, forHTTPHeaderField: "X-App-Version")
+        req.setValue(String(Self.appBuild), forHTTPHeaderField: "X-App-Build")
+        if includeIdentity {
+            req.setValue(deviceID, forHTTPHeaderField: "X-Device-Id")
+            if let identityID {
+                req.setValue(identityID, forHTTPHeaderField: "X-Identity-Id")
+            }
+            if let identityToken {
+                req.setValue(identityToken, forHTTPHeaderField: "X-Identity-Token")
+                req.setValue("Bearer \(identityToken)",
+                             forHTTPHeaderField: "Authorization")
+            }
+        }
         if let jsonBody {
             req.setValue("application/json", forHTTPHeaderField: "Content-Type")
-            req.httpBody = try? JSONSerialization.data(withJSONObject: jsonBody)
+            var body = jsonBody
+            if includeIdentity {
+                // 猜測：身分欄位也可能放 body；不覆蓋呼叫端已給的值。
+                if body["deviceId"] == nil { body["deviceId"] = deviceID }
+                if body["version"] == nil { body["version"] = Self.appVersion }
+                if body["build"] == nil { body["build"] = Self.appBuild }
+                if let identityID, body["identityId"] == nil {
+                    body["identityId"] = identityID
+                }
+                if let identityToken, body["token"] == nil {
+                    body["token"] = identityToken
+                }
+            }
+            req.httpBody = try? JSONSerialization.data(withJSONObject: body)
         }
         let data: Data
         let response: URLResponse
@@ -78,6 +260,9 @@ final class APIClient {
         }
         if let http = response as? HTTPURLResponse, http.statusCode != 200 {
             let body = String(decoding: data.prefix(200), as: UTF8.self)
+            if http.statusCode == 426 || body.contains("ios_mobile_access_denied") {
+                throw APIError.accessDenied
+            }
             throw APIError.http(http.statusCode, body)
         }
         return data

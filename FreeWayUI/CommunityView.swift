@@ -139,7 +139,8 @@ struct CommunityView: View {
                 .listRowSeparator(.hidden)
             } else if let loadError {
                 VStack(alignment: .leading, spacing: 8) {
-                    Text("啾遊分享載入失敗：\(loadError)")
+                    // loadError 為友善文字（APIError 已轉換，不含 raw JSON）。
+                    Text("啾遊載入失敗：\(loadError)")
                         .font(.caption).foregroundStyle(.red)
                     Button("重新載入") { Task { await load() } }
                 }
