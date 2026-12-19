@@ -52,7 +52,12 @@ final class PairingStore: ObservableObject {
 
     func refreshStatus() {
         let fm = FileManager.default
-        hasPairing = fm.fileExists(atPath: pairingURL.path)
+        // 檔案存在不算已配對，內容要通過驗證才算。
+        if let data = try? Data(contentsOf: pairingURL) {
+            hasPairing = (try? Self.validate(data)) != nil
+        } else {
+            hasPairing = false
+        }
         if hasPairing {
             importedAt = (try? fm.attributesOfItem(atPath: pairingURL.path))?[.modificationDate] as? Date
             if let data = try? Data(contentsOf: pairingURL),
@@ -126,14 +131,22 @@ final class PairingStore: ObservableObject {
         if lockdownKeys.contains(where: { dict[$0] != nil }) {
             throw PairingError.lockdownFile
         }
-        let required = ["public_key", "private_key", "identifier", "alt_irk"]
+        // alt_irk 在 idevice 是 Option，generate 產生的檔沒有它，選填。
+        let required = ["public_key", "private_key", "identifier"]
         let missing = required.filter { dict[$0] == nil }
         if !missing.isEmpty {
             throw PairingError.missingKeys(missing)
         }
-        for key in ["public_key", "private_key", "alt_irk"] {
-            guard let value = dict[key] as? Data, !value.isEmpty else {
+        // idevice 要求 public/private key 恰好 32 bytes，長度錯在匯入
+        // 時就擋下，不要等連線才爆看不懂的錯誤。
+        for key in ["public_key", "private_key"] {
+            guard let value = dict[key] as? Data, value.count == 32 else {
                 throw PairingError.invalidKeyData(key)
+            }
+        }
+        if let altIrk = dict["alt_irk"] {
+            guard let value = altIrk as? Data, value.count == 16 else {
+                throw PairingError.invalidKeyData("alt_irk")
             }
         }
         guard let identifier = dict["identifier"] as? String,

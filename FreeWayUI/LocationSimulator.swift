@@ -1,5 +1,6 @@
 import Foundation
 import Combine
+import CoreLocation
 
 // 定位模擬抽象層。
 //
@@ -49,6 +50,10 @@ final class LocationSimulator: ObservableObject {
 
     private var backend: LocationSimulationBackend? = IdeviceBridge()
     private weak var pairingStore: PairingStore?
+    private let backgroundKeeper = BackgroundLocationKeeper()
+    private var connectGeneration = 0
+    // 送座標失敗（tunnel 斷線等）時通知 AppState 停路線並顯示原因。
+    var onConnectionLost: ((String) -> Void)?
 
     var stateText: String {
         switch state {
@@ -87,11 +92,26 @@ final class LocationSimulator: ObservableObject {
             return
         }
         state = .connecting
+        connectGeneration += 1
+        let generation = connectGeneration
         do {
             try await backend.connect(pairingData: data)
+            // 連線途中按了恢復 GPS：這次連線結果作廢。
+            guard generation == connectGeneration else {
+                await backend.disconnect()
+                return
+            }
             state = .simulating
             lastErrorMessage = nil
+            backgroundKeeper.start()
+            // 補送連線前已 emit 的座標（單點/跳躍模式只 emit 一次，
+            // 不補送的話畫面顯示模擬中但系統定位不動）。
+            if let point = lastSentPoint {
+                try await backend.setCoordinate(point)
+            }
         } catch {
+            guard generation == connectGeneration else { return }
+            backgroundKeeper.stop()
             state = .unavailable(error.localizedDescription)
             lastErrorMessage = error.localizedDescription
         }
@@ -101,17 +121,68 @@ final class LocationSimulator: ObservableObject {
     func setCoordinate(_ point: CoordinatePoint) {
         lastSentPoint = point
         guard state == .simulating, let backend else { return }
-        Task { try? await backend.setCoordinate(point) }
+        Task { [weak self] in
+            do {
+                try await backend.setCoordinate(point)
+            } catch {
+                guard let self, self.state == .simulating else { return }
+                // 不吞錯誤：斷線就如實顯示，否則使用者以為還在模擬。
+                self.state = .unavailable(error.localizedDescription)
+                self.lastErrorMessage = error.localizedDescription
+                self.backgroundKeeper.stop()
+                self.onConnectionLost?(error.localizedDescription)
+            }
+        }
     }
 
     // 恢復 GPS：清除模擬座標，回到真實定位。
-    func restoreGPS() async {
+    // 回傳 clear 是否真的成功，讓畫面不要假裝已恢復。
+    @discardableResult
+    func restoreGPS() async -> Bool {
+        connectGeneration += 1 // 作廢進行中的連線
+        var cleared = true
         if let backend, state == .simulating {
-            try? await backend.clearCoordinate()
+            do {
+                try await backend.clearCoordinate()
+            } catch {
+                cleared = false
+                lastErrorMessage = error.localizedDescription
+            }
             await backend.disconnect()
         }
+        backgroundKeeper.stop()
         lastSentPoint = nil
-        refreshPairingState()
-        if state == .simulating { state = .paired }
+        state = (pairingStore?.hasPairing == true) ? .paired : .unpaired
+        return cleared
+    }
+}
+
+// 背景保活：project.yml 宣告了 UIBackgroundModes location，但宣告本身
+// 不給背景執行權，必須真的啟動 CLLocationManager，否則切到遊戲後
+// App 被 suspend、路線座標不再送出。
+private final class BackgroundLocationKeeper: NSObject,
+    CLLocationManagerDelegate {
+    private let manager = CLLocationManager()
+
+    override init() {
+        super.init()
+        manager.delegate = self
+        manager.desiredAccuracy = kCLLocationAccuracyHundredMeters
+        manager.distanceFilter = 50
+        manager.pausesLocationUpdatesAutomatically = false
+    }
+
+    func start() {
+        manager.allowsBackgroundLocationUpdates = true
+        manager.showsBackgroundLocationIndicator = true
+        if manager.authorizationStatus == .notDetermined {
+            manager.requestAlwaysAuthorization()
+        }
+        manager.startUpdatingLocation()
+    }
+
+    func stop() {
+        manager.stopUpdatingLocation()
+        manager.allowsBackgroundLocationUpdates = false
     }
 }

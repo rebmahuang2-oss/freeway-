@@ -36,8 +36,8 @@ struct RootView: View {
             .offset(y: 120)
         }
         .sheet(isPresented: $showSettings) { SettingsView() }
-        .onChange(of: deepLink.importedPoints.count) { _, count in
-            guard count > 0 else { return }
+        .onChange(of: deepLink.importGeneration) { _, _ in
+            guard !deepLink.importedPoints.isEmpty else { return }
             let points = deepLink.importedPoints.map {
                 CoordinatePoint(latitude: $0.lat, longitude: $0.lng)
             }
@@ -56,6 +56,10 @@ struct RootView: View {
             if let message = deepLink.statusMessage {
                 appState.statusMessage = message
             }
+        }
+        .onChange(of: deepLink.statusMessage) { _, message in
+            // 偏移讀取失敗也要看得到，不要按了沒反應。
+            if let message { appState.statusMessage = message }
         }
         .onChange(of: appState.pendingClipboard) { _, detection in
             // 剪貼簿偵測到偏移網址：直接打開（照原版）。

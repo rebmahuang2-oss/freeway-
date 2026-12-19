@@ -102,7 +102,7 @@ struct DiagnosticView: View {
                                              point.latitude, point.longitude))
             }
             Section {
-                Text("定位模擬後端（idevice remote pairing + tunnel + 開發者定位服務）尚未接上，座標目前只顯示在地圖上。")
+                Text("定位模擬後端已接上（idevice remote pairing + tunnel + 開發者定位服務）；需先開 LocalDevVPN 並匯入 Remote pairing 檔，連線後座標才會送到系統定位。")
                     .font(.caption).foregroundStyle(.secondary)
             }
         }

@@ -112,6 +112,8 @@ final class RouteEngine: ObservableObject {
 
     func removeLastPoint() {
         guard !points.isEmpty else { return }
+        // 播放中刪點會讓 playJump 的索引陣列越界，先停。
+        if state == .running { stop() }
         points.removeLast()
         currentIndex = min(currentIndex, max(points.count - 1, 0))
         if points.isEmpty { clear() }
@@ -242,6 +244,7 @@ final class RouteEngine: ObservableObject {
                 try? await Task.sleep(nanoseconds: UInt64(jumpWaitBeforeSeconds) * 1_000_000_000)
             }
             if Task.isCancelled { return }
+            guard points.indices.contains(currentIndex) else { return }
             emit(points[currentIndex])
             if jumpWaitAfterSeconds > 0 {
                 try? await Task.sleep(nanoseconds: UInt64(jumpWaitAfterSeconds) * 1_000_000_000)

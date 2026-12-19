@@ -10,8 +10,8 @@ targets:
     sources:
       - FreeWayUI
     dependencies:
-      - framework: Security.framework
-      - framework: SystemConfiguration.framework
+      - sdk: Security.framework
+      - sdk: SystemConfiguration.framework
     info:
       path: FreeWayUI/Info.plist
       properties:

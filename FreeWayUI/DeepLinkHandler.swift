@@ -16,6 +16,8 @@ import Combine
 @MainActor
 final class DeepLinkHandler: ObservableObject {
     @Published var importedPoints: [(lat: Double, lng: Double)] = []
+    // 每次成功載入 +1；RootView 觀察它而非點數（同點數的新路線也要載入）。
+    @Published var importGeneration = 0
     @Published var statusMessage: String?
     @Published var importedLabel: String = ""
     @Published var importedFlowers: Int?
@@ -63,7 +65,7 @@ final class DeepLinkHandler: ObservableObject {
     // 偏移連結：照原版向 api/offset-share/<code>/ac 取得 JSON 座標並載入。
     private func loadOffset(code: String) async {
         statusMessage = "正在讀取偏移網址…"
-        guard code.range(of: #"^[A-Za-z0-9]{1,32}$"#,
+        guard code.range(of: #"^[-_A-Za-z0-9]{1,64}$"#,
                          options: .regularExpression) != nil,
               let url = URL(string:
                 "https://autocoolapp.com/api/offset-share/\(code)/ac")
@@ -75,7 +77,8 @@ final class DeepLinkHandler: ObservableObject {
             let (data, response) = try await URLSession.shared.data(from: url)
             guard let http = response as? HTTPURLResponse,
                   http.statusCode == 200 else {
-                statusMessage = "偏移網址已過期或讀不到"
+                let code = (response as? HTTPURLResponse)?.statusCode ?? -1
+                statusMessage = "偏移網址讀不到（HTTP \(code)），可能已過期"
                 return
             }
             let share = try JSONDecoder().decode(OffsetShareResponse.self,
@@ -96,13 +99,14 @@ final class DeepLinkHandler: ObservableObject {
                 return
             }
             importedPoints = points
+            importGeneration += 1
             importedLabel = share.label ?? ""
             importedFlowers = share.flowers
             importedSafeMeters = share.safe
             acPhantomCode = share.acPhantom
             statusMessage = "已載入 \(points.count) 個偏移座標"
         } catch {
-            statusMessage = "偏移網址已過期或讀不到"
+            statusMessage = "偏移網址讀取失敗：\(error.localizedDescription)"
         }
     }
 }

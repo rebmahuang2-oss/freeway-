@@ -23,6 +23,10 @@ final class AppState: ObservableObject {
         engine.onLocationUpdate = { [weak self] point in
             self?.simulator.setCoordinate(point)
         }
+        simulator.onConnectionLost = { [weak self] message in
+            self?.engine.stop()
+            self?.statusMessage = "定位連線中斷：\(message)"
+        }
         // 子物件變化時通知畫面更新。
         for publisher in [engine.objectWillChange, store.objectWillChange,
                           pairing.objectWillChange, simulator.objectWillChange] {
@@ -57,8 +61,12 @@ final class AppState: ObservableObject {
     // 恢復 GPS：停止路線並清除模擬座標。
     func restoreGPS() {
         engine.stop()
-        Task { await simulator.restoreGPS() }
-        statusMessage = "已恢復 GPS"
+        Task {
+            let cleared = await simulator.restoreGPS()
+            statusMessage = cleared
+                ? "已恢復 GPS"
+                : "恢復 GPS 失敗：\(simulator.lastErrorMessage ?? "連線已中斷")"
+        }
     }
 
     // MARK: - 連結處理（偏移／幻影／路線）

@@ -111,7 +111,14 @@ async fn connect_inner(
     let server_ptr = Box::into_raw(Box::new(server));
     let server_ref: &'static mut RemoteServerClient<Box<dyn ReadWrite>> =
         unsafe { &mut *server_ptr };
-    let client = LocationSimulationClient::new(server_ref).await?;
+    let client = match LocationSimulationClient::new(server_ref).await {
+        Ok(c) => c,
+        Err(e) => {
+            // channel 開啟失敗要回收 leak 的 server，避免舊連線干擾重連。
+            unsafe { drop(Box::from_raw(server_ptr)) };
+            return Err(e);
+        }
+    };
     Ok(Session {
         client,
         server: server_ptr,
@@ -140,14 +147,23 @@ pub extern "C" fn fw_connect(
     // 已連線先斷開，避免兩條 channel 互相干擾。
     let _ = fw_disconnect();
 
-    match runtime().block_on(connect_inner(&host, port, &pairing_bytes)) {
-        Ok(session) => {
+    // 整條連線流程加總逾時：任一步 stall 都不能讓 UI 永遠卡在連線中。
+    let connect_result = runtime().block_on(tokio::time::timeout(
+        Duration::from_secs(30),
+        connect_inner(&host, port, &pairing_bytes),
+    ));
+    match connect_result {
+        Err(_) => set_error(
+            "連線逾時：請確認 LocalDevVPN 已連線、開發者模式已開啟、配對檔正確"
+                .into(),
+        ),
+        Ok(Err(e)) => set_error(format!("連線失敗：{e}")),
+        Ok(Ok(session)) => {
             if let Ok(mut slot) = SESSION.lock() {
                 *slot = Some(session);
             }
             0
         }
-        Err(e) => set_error(format!("連線失敗：{e}")),
     }
 }
 
@@ -158,9 +174,13 @@ pub extern "C" fn fw_set_location(latitude: c_double, longitude: c_double) -> c_
         Err(_) => return set_error("內部狀態鎖定失敗".into()),
     };
     match slot.as_mut() {
-        Some(session) => match runtime().block_on(session.client.set(latitude, longitude)) {
-            Ok(()) => 0,
-            Err(e) => set_error(format!("送出座標失敗：{e}")),
+        Some(session) => match runtime().block_on(tokio::time::timeout(
+            Duration::from_secs(10),
+            session.client.set(latitude, longitude),
+        )) {
+            Ok(Ok(())) => 0,
+            Ok(Err(e)) => set_error(format!("送出座標失敗：{e}")),
+            Err(_) => set_error("送出座標逾時，連線可能已中斷".into()),
         },
         None => set_error("尚未連線到定位服務".into()),
     }
@@ -173,9 +193,13 @@ pub extern "C" fn fw_clear_location() -> c_int {
         Err(_) => return set_error("內部狀態鎖定失敗".into()),
     };
     match slot.as_mut() {
-        Some(session) => match runtime().block_on(session.client.clear()) {
-            Ok(()) => 0,
-            Err(e) => set_error(format!("清除模擬定位失敗：{e}")),
+        Some(session) => match runtime().block_on(tokio::time::timeout(
+            Duration::from_secs(10),
+            session.client.clear(),
+        )) {
+            Ok(Ok(())) => 0,
+            Ok(Err(e)) => set_error(format!("清除模擬定位失敗：{e}")),
+            Err(_) => set_error("清除模擬定位逾時，連線可能已中斷".into()),
         },
         None => set_error("尚未連線到定位服務".into()),
     }

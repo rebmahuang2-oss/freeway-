@@ -1,4 +1,4 @@
-# FreeWay iOS 18 
+# FreeWay iOS 18 重製
 
 依原 IPA 拆出的畫面結構、文字與端點重寫的 SwiftUI 專案，deployment target iOS 18。
 主畫面版面照使用者提供的原版截圖，未改動。
