@@ -75,7 +75,14 @@ enum APIError: LocalizedError {
         switch self {
         case .accessDenied:
             return "手機版身分或版本未通過驗證（伺服器拒絕），請重新整理再試。"
-        case .http(let code, _):
+        case .http(let code, let body):
+            // 顯示伺服器 message 欄位（如 409 原因），不丟 raw JSON。
+            if let data = body.data(using: .utf8),
+               let obj = try? JSONSerialization.jsonObject(with: data)
+                   as? [String: Any],
+               let message = obj["message"] as? String, !message.isEmpty {
+                return "伺服器回應 \(code)：\(message)"
+            }
             return "伺服器回應 \(code)，請稍後再試。"
         case .decoding:
             return "伺服器回應格式無法解析（協定欄位待驗證）。"
@@ -330,6 +337,26 @@ final class APIClient {
         }
     }
 
+    // 團種：分享到啾遊自取的團體種花房間（原版 /group/list?，kind=group）。
+    func fetchGroupCards() async throws -> [CommunityMushroom] {
+        let rooms = try await fetchGroupRooms()
+        return rooms.map { room in
+            CommunityMushroom(
+                id: room.id.isEmpty ? UUID().uuidString : room.id,
+                title: room.name.isEmpty ? "團種房間" : room.name,
+                place: room.hostStatus,
+                remainingText: "",
+                category: "團種",
+                point: nil,
+                publisher: "",
+                loadCount: room.memberCount,
+                nodeCount: 0,
+                durationText: "",
+                bloomTimeText: "",
+                code: "")
+        }
+    }
+
     func createGroupRoom(name: String, password: String?) async throws {
         var body: [String: Any] = ["name": name]
         if let password, !password.isEmpty { body["password"] = password }
@@ -346,7 +373,7 @@ final class APIClient {
 
     // MARK: - 社群（啾遊／啾菇）
 
-    // kind: mushroom（蘑菇）/ pure（純點）/ postcard（美片）/ flower（採果・圓種）
+    // kind: mushroom（蘑菇）/ pure（純點）/ postcard（美片）/ flower（採果）；團種=group 房間
     func fetchCommunity(kind: String = "mushroom") async throws -> [CommunityMushroom] {
         let data = try await request(
             path: "/api/ios-mobile/community/feed?kind=\(kind)")

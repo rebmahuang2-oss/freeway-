@@ -14,21 +14,25 @@ struct CommunityView: View {
     @State private var loadError: String?
     @State private var isLoading = false
     @State private var showPublish = false
+    @State private var selectedItem: CommunityMushroom?
+    @State private var detailMessage: String?
     @State private var showEditSharerID = false
     @State private var sharerIDDraft = ""
     @State private var publishTitle = ""
     @State private var publishCategory = "採果"
     @State private var publishBloomTime = ""
     @State private var publishPlace = ""
-    private let categories = ["蘑菇", "美片", "採果", "圓種", "純點"]
+    private let categories = ["蘑菇", "美片", "採果", "團種", "純點"]
 
-    // 原版 feed kind：mushroom/pure/postcard/flower（伺服器已依 kind 篩選）。
+    // 原版 kind enum（IPA 字串確認）：mushroom/flower/pure/postcard/group。
+    // 採果=flower、團種=group（團體種花房間，走 group/list 不是 feed）。
     private var feedKind: String {
         switch category {
         case "蘑菇": return "mushroom"
         case "美片": return "postcard"
         case "純點": return "pure"
-        default: return "flower" // 採果 / 圓種
+        case "團種": return "group"
+        default: return "flower" // 採果
         }
     }
 
@@ -72,12 +76,14 @@ struct CommunityView: View {
                 Button("儲存") {
                     sharerID = sharerIDDraft
                         .trimmingCharacters(in: .whitespaces)
+                    Task { await load() }
                 }
                 Button("取消", role: .cancel) { }
             } message: {
                 Text("用來篩選「我的發布」，發布時也會附上。")
             }
             .sheet(isPresented: $showPublish) { publishSheet }
+            .sheet(item: $selectedItem) { item in detailSheet(item) }
         }
     }
 
@@ -256,25 +262,94 @@ struct CommunityView: View {
     }
 
     private func load() async {
+        // 切換分類先清空，避免上一分類卡片殘留與錯誤並存。
+        items = []
+        loadError = nil
         isLoading = true
         defer { isLoading = false }
         do {
-            items = try await APIClient.shared.fetchCommunity(kind: feedKind)
-            loadError = nil
+            if feedKind == "group" {
+                items = try await APIClient.shared.fetchGroupCards()
+            } else {
+                items = try await APIClient.shared.fetchCommunity(kind: feedKind)
+            }
         } catch {
+            items = []
             loadError = error.localizedDescription
         }
     }
 
     private func open(_ item: CommunityMushroom) {
+        detailMessage = nil
+        selectedItem = item
+    }
+
+    private func detailSheet(_ item: CommunityMushroom) -> some View {
+        NavigationStack {
+            List {
+                Section(item.title.isEmpty ? "啾遊分享" : item.title) {
+                    if !item.publisher.isEmpty {
+                        LabeledContent("發布者", value: item.publisher)
+                    }
+                    if !item.bloomTimeText.isEmpty {
+                        LabeledContent("開花時間",
+                                       value: "\(item.bloomTimeText)（台灣時間）")
+                    }
+                    if item.nodeCount > 0 {
+                        LabeledContent("節點", value: "\(item.nodeCount) 個")
+                    }
+                    if !item.durationText.isEmpty {
+                        LabeledContent("時長", value: item.durationText)
+                    }
+                    LabeledContent("載入人數", value: "\(item.loadCount)")
+                    if !item.place.isEmpty {
+                        LabeledContent("地點", value: item.place)
+                    }
+                    if !item.remainingText.isEmpty {
+                        LabeledContent("剩餘", value: item.remainingText)
+                    }
+                }
+                Section {
+                    Button {
+                        loadFromDetail(item)
+                    } label: {
+                        Label(category == "團種" ? "加入團種房間" : "載入幻影",
+                              systemImage: "location.fill")
+                    }
+                    if let detailMessage {
+                        Text(detailMessage)
+                            .font(.caption).foregroundStyle(.red)
+                    }
+                }
+            }
+            .navigationTitle("分享詳細資訊")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button("關閉") { selectedItem = nil }
+                }
+            }
+        }
+        .presentationDetents([.medium, .large])
+    }
+
+    private func loadFromDetail(_ item: CommunityMushroom) {
+        if category == "團種" {
+            detailMessage = "團種房間加入流程尚未接上（需團體連線），目前只能查看房間資訊。"
+            return
+        }
         if !item.code.isEmpty {
+            selectedItem = nil
+            dismiss()
             appState.handlePhantomCode(item.code)
         } else if let point = item.point {
+            selectedItem = nil
+            dismiss()
             appState.loadPoints([point],
                                 name: item.title.isEmpty ? "啾遊分享" : item.title,
                                 mode: .single)
         } else {
-            appState.statusMessage = "這則啾遊分享沒有可載入的幻影代碼或座標。"
+            detailMessage = "這則分享沒有可載入的幻影代碼或座標（可能已過期或需先建立分享者 ID）。"
         }
     }
 

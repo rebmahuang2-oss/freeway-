@@ -49,12 +49,70 @@ final class LocationSimulator: ObservableObject {
     @Published private(set) var lastSentPoint: CoordinatePoint?
     @Published var lastErrorMessage: String?
     // 連線診斷逐步紀錄（設定→手機與連線顯示，可複製回報）。
+    // 每 append 一行就同步寫檔：閃退／被系統殺掉後重開，
+    // 設定頁仍看得到上次卡在哪一步（舊版只存記憶體，閃退全失）。
     @Published private(set) var diagnosticLog: [String] = []
+
+    private static var diagnosticLogURL: URL {
+        IdeviceBridge.diagnosticsDirectory
+            .appendingPathComponent("connect-diagnostic.log")
+    }
+    // 已併入 diagnosticLog 的 Rust 步驟 log 行數，避免重複併入。
+    // 存 UserDefaults，否則每次啟動都會把舊 Rust 行重複併入。
+    private var ingestedRustStepCount =
+        UserDefaults.standard.integer(forKey: "diagnostic.ingestedRustSteps")
+    private var connectInProgress = false
+    private var setCoordinateInFlight = false
+
+    init() {
+        if let saved = try? String(contentsOf: Self.diagnosticLogURL,
+                                   encoding: .utf8) {
+            diagnosticLog = saved
+                .split(separator: "\n", omittingEmptySubsequences: true)
+                .map(String.init)
+            if diagnosticLog.count > 60 {
+                diagnosticLog.removeFirst(diagnosticLog.count - 60)
+            }
+        }
+        ingestRustStepLog()
+    }
 
     func logDiagnostic(_ step: String) {
         let time = Date().formatted(date: .omitted, time: .standard)
         diagnosticLog.append("[\(time)] \(step)")
-        if diagnosticLog.count > 40 { diagnosticLog.removeFirst() }
+        if diagnosticLog.count > 60 {
+            diagnosticLog.removeFirst(diagnosticLog.count - 60)
+        }
+        persistDiagnosticLog()
+    }
+
+    private func persistDiagnosticLog() {
+        let text = diagnosticLog.joined(separator: "\n") + "\n"
+        try? text.write(to: Self.diagnosticLogURL,
+                        atomically: true, encoding: .utf8)
+    }
+
+    // 把 Rust 步驟 log 的新行併入診斷紀錄（連線嘗試後與啟動時呼叫；
+    // 閃退時 Rust 最後寫的那一步就是卡住的位置）。
+    func ingestRustStepLog() {
+        guard let text = try? String(contentsOf: IdeviceBridge.stepLogURL,
+                                     encoding: .utf8) else { return }
+        let lines = text.split(separator: "\n",
+                               omittingEmptySubsequences: true)
+            .map(String.init)
+        // log 檔被截斷／重建時行數變少，重新從頭併入。
+        if lines.count < ingestedRustStepCount { ingestedRustStepCount = 0 }
+        guard lines.count > ingestedRustStepCount else { return }
+        for line in lines[ingestedRustStepCount...] {
+            diagnosticLog.append("Rust：\(line)")
+        }
+        ingestedRustStepCount = lines.count
+        UserDefaults.standard.set(ingestedRustStepCount,
+                                  forKey: "diagnostic.ingestedRustSteps")
+        if diagnosticLog.count > 60 {
+            diagnosticLog.removeFirst(diagnosticLog.count - 60)
+        }
+        persistDiagnosticLog()
     }
     // 背景保活（CLLocationManager）目前是否真的啟動中，設定畫面
     // 「背景活動」欄位顯示這個實際狀態，不再只看開關。
@@ -121,6 +179,19 @@ final class LocationSimulator: ObservableObject {
     // 不能只把狀態留在「已配對」讓人以為按了沒反應。
     @discardableResult
     func connect() async -> Bool {
+        // 重入防護：連點「定位到此」／「開始路線」不要同時跑兩條連線
+        // 互相 disconnect。等進行中的那條結束，回報它的結果。
+        if connectInProgress {
+            logDiagnostic("已有連線進行中，等待其結果")
+            var waited = 0
+            while connectInProgress && waited < 40 {
+                try? await Task.sleep(nanoseconds: 500_000_000)
+                waited += 1
+            }
+            return state == .simulating
+        }
+        connectInProgress = true
+        defer { connectInProgress = false }
         logDiagnostic("開始連線定位服務")
         guard let pairingStore, pairingStore.hasPairing else {
             state = .unpaired
@@ -167,6 +238,9 @@ final class LocationSimulator: ObservableObject {
             return false
         }
         logDiagnostic("✓ LocalDevVPN：TCP 已通，開始配對驗證／tunnel／定位服務")
+        // 進 Rust 前先落檔標記：若在 FFI 內閃退，重開後診斷最後一行
+        // 就是這裡，Rust 步驟 log 則記錄到更細的哪一步。
+        logDiagnostic("呼叫 Rust fw_connect（10.7.0.1:\(port)）…")
         state = .connecting
         connectGeneration += 1
         let generation = connectGeneration
@@ -177,6 +251,7 @@ final class LocationSimulator: ObservableObject {
                 await backend.disconnect()
                 return false
             }
+            ingestRustStepLog()
             state = .simulating
             lastErrorMessage = nil
             refreshBackgroundKeepAlive()
@@ -189,6 +264,7 @@ final class LocationSimulator: ObservableObject {
             }
             return true
         } catch {
+            ingestRustStepLog()
             guard generation == connectGeneration else { return false }
             state = .unavailable(error.localizedDescription)
             refreshBackgroundKeepAlive()
@@ -207,23 +283,39 @@ final class LocationSimulator: ObservableObject {
                 using: NWParameters())
             let lock = NSLock()
             var finished = false
+            var probeConnection: NWConnection?
             func finish(_ port: UInt16?) {
+                // 先在鎖內標記完成，cancel/resume 在鎖外做：
+                // cancel 可能同步觸發 handler，鎖內呼叫會死鎖，
+                // continuation 也只能 resume 一次。
                 lock.lock()
-                defer { lock.unlock() }
-                guard !finished else { return }
+                let alreadyFinished = finished
                 finished = true
+                let probe = probeConnection
+                probeConnection = nil
+                lock.unlock()
+                guard !alreadyFinished else { return }
+                probe?.cancel()
                 browser.cancel()
                 continuation.resume(returning: port)
             }
             browser.browseResultsChangedHandler = { results, _ in
                 guard let endpoint = results.first?.endpoint else { return }
+                // 只保留一條解析用連線，舊的先取消，避免重複觸發。
+                lock.lock()
+                let previous = probeConnection
+                lock.unlock()
+                previous?.cancel()
                 // endpoint 是 service 形式，連一次解析出實際 port。
                 let connection = NWConnection(to: endpoint, using: .tcp)
+                lock.lock()
+                probeConnection = connection
+                lock.unlock()
                 connection.stateUpdateHandler = { state in
                     if case .ready = state,
                        let remote = connection.currentPath?.remoteEndpoint,
-                       case .hostPort(_, let port) = remote {
-                        connection.cancel()
+                       case .hostPort(_, let port) = remote,
+                       port.rawValue != 0 {
                         finish(port.rawValue)
                     } else if case .failed = state {
                         connection.cancel()
@@ -243,18 +335,24 @@ final class LocationSimulator: ObservableObject {
 
     // TCP 探測 LocalDevVPN 的 remotepairing port，3 秒逾時。
     private static func probeLocalDevVPN(port: UInt16) async -> Bool {
-        await withCheckedContinuation { continuation in
+        // port 為 0 時 NWEndpoint.Port(rawValue:) 回 nil，
+        // 舊版強制解包會直接閃退；先擋下。
+        guard let endpointPort = NWEndpoint.Port(rawValue: port) else {
+            return false
+        }
+        return await withCheckedContinuation { continuation in
             let connection = NWConnection(
                 host: NWEndpoint.Host("10.7.0.1"),
-                port: NWEndpoint.Port(rawValue: port)!,
+                port: endpointPort,
                 using: .tcp)
             let lock = NSLock()
             var finished = false
             func finish(_ ok: Bool) {
                 lock.lock()
-                defer { lock.unlock() }
-                guard !finished else { return }
+                let alreadyFinished = finished
                 finished = true
+                lock.unlock()
+                guard !alreadyFinished else { return }
                 connection.cancel()
                 continuation.resume(returning: ok)
             }
@@ -282,6 +380,7 @@ final class LocationSimulator: ObservableObject {
             }
         }
         if let point, let backend {
+            logDiagnostic("送出座標 \(point.latitude), \(point.longitude)…")
             do {
                 try await backend.setCoordinate(point)
                 logDiagnostic("✓ 已送出座標 \(point.latitude), \(point.longitude)")
@@ -300,7 +399,12 @@ final class LocationSimulator: ObservableObject {
     func setCoordinate(_ point: CoordinatePoint) {
         lastSentPoint = point
         guard state == .simulating, let backend else { return }
+        // 上一筆還沒送完就跳過這一 tick，避免 FFI queue 積壓
+        // （每筆最長等 10 秒逾時，積壓會讓座標越來越舊）。
+        guard !setCoordinateInFlight else { return }
+        setCoordinateInFlight = true
         Task { [weak self] in
+            defer { self?.setCoordinateInFlight = false }
             do {
                 try await backend.setCoordinate(point)
             } catch {
