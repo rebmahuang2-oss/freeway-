@@ -145,7 +145,7 @@ struct MapHomeView: View {
     @MapContentBuilder
     private var selectedPinContent: some MapContent {
         if isSingle, let selectedPoint {
-            Annotation(coordinate: selectedPoint.coordinate,
+            Annotation("地圖選取位置", coordinate: selectedPoint.coordinate,
                        anchor: .bottom) {
                 selectedPinView
             }
@@ -177,7 +177,7 @@ struct MapHomeView: View {
     @MapContentBuilder
     private var currentPositionContent: some MapContent {
         if let current = engine.currentPosition {
-            Annotation(coordinate: current.coordinate, anchor: .center) {
+            Annotation("目前位置", coordinate: current.coordinate, anchor: .center) {
                 currentPositionView
             }
         }
