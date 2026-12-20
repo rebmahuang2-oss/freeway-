@@ -46,61 +46,7 @@ struct CommunityView: View {
 
     var body: some View {
         NavigationStack {
-            VStack(spacing: 10) {
-                Picker("分類", selection: $category) {
-                    ForEach(categories, id: \.self) { Text($0).tag($0) }
-                }
-                .pickerStyle(.segmented)
-
-                HStack(spacing: 6) {
-                    Image(systemName: "magnifyingglass")
-                        .foregroundStyle(.secondary)
-                    TextField("搜尋名稱、種類或分享者", text: $searchText)
-                        .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled()
-                    if !searchText.isEmpty {
-                        Button { searchText = "" } label: {
-                            Image(systemName: "xmark.circle.fill")
-                                .foregroundStyle(.secondary)
-                        }
-                    }
-                }
-                .padding(.horizontal, 10)
-                .padding(.vertical, 8)
-                .background(Color(.secondarySystemBackground),
-                            in: RoundedRectangle(cornerRadius: 10))
-
-                Toggle("我的發布", isOn: $mineOnly)
-
-                HStack {
-                    Button {
-                        sharerIDDraft = sharerID
-                        showEditSharerID = true
-                    } label: {
-                        Text("分享者 ID：\(sharerID.isEmpty ? "尚未建立" : sharerID)")
-                            .foregroundStyle(.primary)
-                    }
-                    Spacer()
-                    Button { Task { await load() } } label: {
-                        Image(systemName: "arrow.clockwise")
-                    }
-                    .accessibilityLabel("重新整理")
-                }
-
-                Button {
-                    publishCategory = category
-                    showPublish = true
-                } label: {
-                    HStack {
-                        Image(systemName: "plus")
-                        Text("發布")
-                        Spacer()
-                    }
-                    .font(.headline)
-                }
-
-                cardList
-            }
+            VStack(spacing: 10) { headerControls }
             .padding(.horizontal)
             .navigationTitle("啾遊自取")
             .navigationBarTitleDisplayMode(.inline)
@@ -133,6 +79,63 @@ struct CommunityView: View {
             }
             .sheet(isPresented: $showPublish) { publishSheet }
         }
+    }
+
+    @ViewBuilder
+    private var headerControls: some View {
+            Picker("分類", selection: $category) {
+                ForEach(categories, id: \.self) { Text($0).tag($0) }
+            }
+            .pickerStyle(.segmented)
+
+            HStack(spacing: 6) {
+                Image(systemName: "magnifyingglass")
+                    .foregroundStyle(.secondary)
+                TextField("搜尋名稱、種類或分享者", text: $searchText)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                if !searchText.isEmpty {
+                    Button { searchText = "" } label: {
+                        Image(systemName: "xmark.circle.fill")
+                            .foregroundStyle(.secondary)
+                    }
+                }
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 8)
+            .background(Color(.secondarySystemBackground),
+                        in: RoundedRectangle(cornerRadius: 10))
+
+            Toggle("我的發布", isOn: $mineOnly)
+
+            HStack {
+                Button {
+                    sharerIDDraft = sharerID
+                    showEditSharerID = true
+                } label: {
+                    Text("分享者 ID：\(sharerID.isEmpty ? "尚未建立" : sharerID)")
+                        .foregroundStyle(.primary)
+                }
+                Spacer()
+                Button { Task { await load() } } label: {
+                    Image(systemName: "arrow.clockwise")
+                }
+                .accessibilityLabel("重新整理")
+            }
+
+            Button {
+                publishCategory = category
+                showPublish = true
+            } label: {
+                HStack {
+                    Image(systemName: "plus")
+                    Text("發布")
+                    Spacer()
+                }
+                .font(.headline)
+            }
+
+            cardList
     }
 
     private var cardList: some View {

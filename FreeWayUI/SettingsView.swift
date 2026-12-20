@@ -12,77 +12,7 @@ struct SettingsView: View {
 
     var body: some View {
         NavigationStack {
-            List {
-                Section {
-                    Link(destination: URL(string: "https://apps.apple.com/search?term=LocalDevVPN")!) {
-                        HStack {
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text("取得 LocalDevVPN")
-                                    .foregroundStyle(.primary)
-                                Text("連線定位服務前，先開啟 LocalDevVPN 並連線")
-                                    .font(.caption)
-                                    .foregroundStyle(.secondary)
-                            }
-                            Spacer()
-                            Image(systemName: "arrow.up.right.square")
-                                .foregroundStyle(.secondary)
-                        }
-                    }
-                }
-
-                Section {
-                    Toggle("背景維持（路線與終點）", isOn: $backgroundKeepAlive)
-                        .onChange(of: backgroundKeepAlive) { _, _ in
-                            appState.applyBackgroundKeepAliveSetting()
-                        }
-                    NavigationLink {
-                        BackgroundGuideView()
-                    } label: {
-                        Text("背景使用引導")
-                    }
-                    LabeledContent("背景活動",
-                                   value: appState.simulator
-                                       .isBackgroundKeeperActive
-                                       ? "已建立" : "未建立")
-                } header: {
-                    Text("背景維持")
-                } footer: {
-                    Text("開關會記住，下次不用重開。開啟且路線執行中或定位模擬中時建立背景活動；恢復 GPS 會結束這次背景活動，iOS 也可能中止活動。關閉時切到背景，路線可能被系統暫停。")
-                }
-
-                Section {
-                    NavigationLink {
-                        RouteReminderSettingsView()
-                    } label: {
-                        SettingsMenuRow(title: "路徑與提醒",
-                                        subtitle: "執行中編輯・開始方式・提醒・斷線通知・倒數")
-                    }
-                    NavigationLink {
-                        FloatingSettingsView()
-                    } label: {
-                        SettingsMenuRow(title: "懸浮與小提示",
-                                        subtitle: "自動開懸浮")
-                    }
-                    NavigationLink {
-                        ClipboardReceiveView()
-                    } label: {
-                        SettingsMenuRow(title: "座標接收",
-                                        subtitle: "剪貼簿座標・偏移網址")
-                    }
-                    NavigationLink {
-                        BackupLogUpdateView()
-                    } label: {
-                        SettingsMenuRow(title: "備份、日誌與更新",
-                                        subtitle: "雲端備份・診斷日誌・檢查更新")
-                    }
-                    NavigationLink {
-                        PhoneConnectionSettingsView()
-                    } label: {
-                        SettingsMenuRow(title: "手機與連線",
-                                        subtitle: "授權・配對・簽證提醒")
-                    }
-                }
-            }
+            List { settingsSections }
             .navigationTitle("設定與連線")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -109,6 +39,79 @@ struct SettingsView: View {
             }
         }
     }
+    @ViewBuilder
+    private var settingsSections: some View {
+            Section {
+                Link(destination: URL(string: "https://apps.apple.com/search?term=LocalDevVPN")!) {
+                    HStack {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("取得 LocalDevVPN")
+                                .foregroundStyle(.primary)
+                            Text("連線定位服務前，先開啟 LocalDevVPN 並連線")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                        Spacer()
+                        Image(systemName: "arrow.up.right.square")
+                            .foregroundStyle(.secondary)
+                    }
+                }
+            }
+
+            Section {
+                Toggle("背景維持（路線與終點）", isOn: $backgroundKeepAlive)
+                    .onChange(of: backgroundKeepAlive) { _, _ in
+                        appState.applyBackgroundKeepAliveSetting()
+                    }
+                NavigationLink {
+                    BackgroundGuideView()
+                } label: {
+                    Text("背景使用引導")
+                }
+                LabeledContent("背景活動",
+                               value: appState.simulator
+                                   .isBackgroundKeeperActive
+                                   ? "已建立" : "未建立")
+            } header: {
+                Text("背景維持")
+            } footer: {
+                Text("開關會記住，下次不用重開。開啟且路線執行中或定位模擬中時建立背景活動；恢復 GPS 會結束這次背景活動，iOS 也可能中止活動。關閉時切到背景，路線可能被系統暫停。")
+            }
+
+            Section {
+                NavigationLink {
+                    RouteReminderSettingsView()
+                } label: {
+                    SettingsMenuRow(title: "路徑與提醒",
+                                    subtitle: "執行中編輯・開始方式・提醒・斷線通知・倒數")
+                }
+                NavigationLink {
+                    FloatingSettingsView()
+                } label: {
+                    SettingsMenuRow(title: "懸浮與小提示",
+                                    subtitle: "自動開懸浮")
+                }
+                NavigationLink {
+                    ClipboardReceiveView()
+                } label: {
+                    SettingsMenuRow(title: "座標接收",
+                                    subtitle: "剪貼簿座標・偏移網址")
+                }
+                NavigationLink {
+                    BackupLogUpdateView()
+                } label: {
+                    SettingsMenuRow(title: "備份、日誌與更新",
+                                    subtitle: "雲端備份・診斷日誌・檢查更新")
+                }
+                NavigationLink {
+                    PhoneConnectionSettingsView()
+                } label: {
+                    SettingsMenuRow(title: "手機與連線",
+                                    subtitle: "授權・配對・簽證提醒")
+                }
+            }
+    }
+
 }
 
 // 子頁清單列：標題 + 副標（chevron 由 List 的 NavigationLink 自動顯示）。
