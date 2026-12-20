@@ -3,6 +3,9 @@ import UIKit
 import MapKit
 
 // 依使用者提供的原版截圖重建主畫面（版面不改），按鈕接上 RouteEngine。
+// 單點模式照原版截圖：底部不是路線資訊卡，而是「原始定位／恢復 GPS」
+// 膠囊＋座標卡（座標文字、複製座標、整寬藍色「定位到此」）；
+// 其他模式維持路線資訊卡。狀態列是三個分開的小膠囊，無右側大時間。
 struct MapHomeView: View {
     @EnvironmentObject private var deepLink: DeepLinkHandler
     @EnvironmentObject private var appState: AppState
@@ -14,64 +17,134 @@ struct MapHomeView: View {
     @State private var showFlowerSettings = false
     @State private var showSaveRoute = false
     @State private var saveName = ""
+    // 單點模式地圖選取位置（藍色圖釘）；點地圖更新，按「定位到此」
+    // 才送進 LocationSimulator。搜尋／載入單一座標時同步過來。
+    @State private var selectedPoint: CoordinatePoint?
     private let teal = Color(red: 0, green: 0.45, blue: 0.62)
+    private let brightBlue = Color(red: 0, green: 0.55, blue: 0.85)
 
     private var engine: RouteEngine { appState.engine }
+    private var isSingle: Bool { engine.mode == .single }
 
     var body: some View {
         ZStack(alignment: .bottom) {
-            Map(position: $camera) {
-                if engine.points.count > 1 {
-                    MapPolyline(coordinates: engine.points.map(\.coordinate))
-                        .stroke(teal, lineWidth: 3)
-                }
-                ForEach(Array(engine.points.enumerated()), id: \.element.id) { index, point in
-                    Marker(index == 0 ? "起點" : "\(index + 1)",
-                           systemImage: index == engine.currentIndex
-                               ? "location.fill" : "mappin",
-                           coordinate: point.coordinate)
-                        .tint(index == engine.currentIndex ? .orange : teal)
-                }
-                if let current = engine.currentPosition {
-                    Annotation("目前位置", coordinate: current.coordinate) {
-                        Image(systemName: "location.north.circle.fill")
-                            .font(.title2).foregroundStyle(.blue)
-                            .background(Circle().fill(.white))
+            MapReader { proxy in
+                Map(position: $camera) {
+                    if !isSingle, engine.points.count > 1 {
+                        MapPolyline(coordinates: engine.points.map(\.coordinate))
+                            .stroke(teal, lineWidth: 3)
+                    }
+                    if !isSingle {
+                        ForEach(Array(engine.points.enumerated()),
+                                id: \.element.id) { index, point in
+                            Marker(index == 0 ? "起點" : "\(index + 1)",
+                                   systemImage: index == engine.currentIndex
+                                       ? "location.fill" : "mappin",
+                                   coordinate: point.coordinate)
+                                .tint(index == engine.currentIndex
+                                          ? .orange : teal)
+                        }
+                    }
+                    // 單點：藍色圖釘標「地圖選取位置」（原版截圖）。
+                    if isSingle, let selectedPoint {
+                        Annotation(coordinate: selectedPoint.coordinate,
+                                   anchor: .bottom) {
+                            VStack(spacing: 2) {
+                                ZStack {
+                                    Circle().fill(brightBlue)
+                                        .frame(width: 34, height: 34)
+                                        .overlay(Circle().stroke(
+                                            .white, lineWidth: 2))
+                                    Image(systemName: "mappin")
+                                        .font(.footnote.bold())
+                                        .foregroundStyle(.white)
+                                }
+                                Text("地圖選取位置")
+                                    .font(.caption2.bold())
+                                    .foregroundStyle(.white)
+                                    .padding(.horizontal, 6)
+                                    .padding(.vertical, 2)
+                                    .background(Color.black.opacity(0.45),
+                                                in: Capsule())
+                                    .singleLine()
+                                    .fixedSize(horizontal: true,
+                                               vertical: false)
+                            }
+                        }
+                    }
+                    // 目前位置：橘色箭頭（原版截圖）。
+                    if let current = engine.currentPosition {
+                        Annotation(coordinate: current.coordinate,
+                                   anchor: .center) {
+                            ZStack {
+                                Circle().fill(.orange)
+                                    .frame(width: 36, height: 36)
+                                    .overlay(Circle().stroke(
+                                        .white, lineWidth: 2.5))
+                                Image(systemName: "location.north.fill")
+                                    .font(.footnote.bold())
+                                    .foregroundStyle(.white)
+                            }
+                        }
+                    }
+                    // 模擬中系統定位就是模擬座標，藍點會與橘色箭頭重疊，
+                    // 只在未模擬時顯示真實 GPS 藍點。
+                    if !appState.simulator.isSimulating {
+                        UserAnnotation()
                     }
                 }
-                UserAnnotation()
+                .ignoresSafeArea()
+                .onTapGesture { location in
+                    guard isSingle,
+                          let coordinate = proxy.convert(location,
+                                                         from: .local)
+                    else { return }
+                    selectedPoint = CoordinatePoint(
+                        latitude: coordinate.latitude,
+                        longitude: coordinate.longitude,
+                        name: "地圖選取位置")
+                    appState.statusMessage = nil
+                }
             }
-            .ignoresSafeArea()
             .onChange(of: engine.points.count) { _, _ in
                 guard let first = engine.points.first else { return }
+                if isSingle { selectedPoint = first }
                 camera = .region(MKCoordinateRegion(
                     center: first.coordinate,
                     latitudinalMeters: 1500, longitudinalMeters: 1500))
+            }
+            .onChange(of: engine.mode) { _, mode in
+                // 切回單點：已有載入座標就以它為選取位置，
+                // 沒有就保留上次點選的位置。
+                if mode == .single, let first = engine.points.first {
+                    selectedPoint = first
+                }
+            }
+            .onAppear {
+                if selectedPoint == nil {
+                    selectedPoint = engine.points.first
+                }
             }
             VStack(spacing: 10) {
                 searchBar
                 statusRow
                 modeRow
                 Spacer()
-                HStack {
-                    Button { appState.restoreGPS() } label: {
-                        Label("恢復 GPS", systemImage: "location.north.fill")
-                            .font(.subheadline.bold()).foregroundStyle(.orange)
-                            .singleLine().fixedSize(horizontal: true, vertical: false)
-                            .layoutPriority(1)
-                            .padding(.horizontal, 14).padding(.vertical, 10)
-                            .background(.ultraThinMaterial, in: Capsule())
-                            .overlay(Capsule().stroke(.orange))
+                if isSingle {
+                    singleBottomArea
+                } else {
+                    HStack {
+                        restoreGPSButton
+                        Spacer()
+                        Button { engine.removeLastPoint() } label: {
+                            Image(systemName: "arrow.uturn.backward")
+                                .frame(width: 48, height: 48)
+                                .background(.ultraThinMaterial, in: Circle())
+                        }
                     }
-                    Spacer()
-                    Button { engine.removeLastPoint() } label: {
-                        Image(systemName: "arrow.uturn.backward")
-                            .frame(width: 48, height: 48)
-                            .background(.ultraThinMaterial, in: Circle())
-                    }
+                    .padding(.trailing, 76)
+                    infoCard
                 }
-                .padding(.trailing, 76)
-                infoCard
             }
             .padding(.horizontal, 12)
         }
@@ -81,12 +154,148 @@ struct MapHomeView: View {
         .sheet(isPresented: $showFlowerSettings) {
             NavigationStack { FlowerSettingsView() }
         }
+        .alert("定位失敗", isPresented: Binding(
+            get: { appState.locationAlert != nil },
+            set: { if !$0 { appState.locationAlert = nil } })) {
+            Button("知道了", role: .cancel) { }
+            Link("取得 LocalDevVPN",
+                 destination: URL(string:
+                    "https://apps.apple.com/search?term=LocalDevVPN")!)
+        } message: {
+            Text(appState.locationAlert ?? "")
+        }
         .alert("儲存路線", isPresented: $showSaveRoute) {
             TextField("路線名稱", text: $saveName)
             Button("儲存") { appState.saveCurrentRoute(name: saveName) }
             Button("取消", role: .cancel) { }
         }
     }
+
+    // MARK: - 單點模式底部（原版截圖）
+
+    private var singleBottomArea: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            // 左下：原始定位小膠囊（青字深底），其下恢復 GPS 橘色膠囊。
+            Button {
+                // 回到真實 GPS 位置看地圖（不改選取座標、不送模擬）。
+                camera = .userLocation(fallback: .automatic)
+            } label: {
+                Label("原始定位", systemImage: "location.circle")
+                    .font(.subheadline.bold())
+                    .foregroundStyle(Color(red: 0.2, green: 0.75, blue: 0.9))
+                    .singleLine()
+                    .fixedSize(horizontal: true, vertical: false)
+                    .padding(.horizontal, 14).padding(.vertical, 9)
+                    .background(Color.black.opacity(0.55), in: Capsule())
+            }
+            restoreGPSButton
+            singlePointCard
+        }
+    }
+
+    private var restoreGPSButton: some View {
+        Button { appState.restoreGPS() } label: {
+            Label("恢復 GPS", systemImage: "location.north.fill")
+                .font(.subheadline.bold()).foregroundStyle(.orange)
+                .singleLine().fixedSize(horizontal: true, vertical: false)
+                .layoutPriority(1)
+                .padding(.horizontal, 14).padding(.vertical, 10)
+                .background(Color.black.opacity(0.55), in: Capsule())
+                .overlay(Capsule().stroke(.orange))
+        }
+    }
+
+    // 深色卡片：座標文字＋右側複製座標，下方整寬藍色「➤ 定位到此」。
+    // 座標列在卡片頂部，會被右側直式分頁下緣掃到，trailing 避讓；
+    // 定位按鈕在分頁下方，整寬不避讓（照原版整寬）。
+    private var singlePointCard: some View {
+        VStack(spacing: 12) {
+            HStack(spacing: 8) {
+                if let selectedPoint {
+                    Text(String(format: "%.6f, %.6f",
+                                selectedPoint.latitude,
+                                selectedPoint.longitude))
+                        .font(.subheadline.monospacedDigit())
+                        .foregroundStyle(.white.opacity(0.85))
+                        .singleLine(scale: 0.7)
+                        .layoutPriority(1)
+                } else {
+                    Text("輕點地圖選取位置")
+                        .font(.subheadline)
+                        .foregroundStyle(.white.opacity(0.7))
+                        .singleLine()
+                        .layoutPriority(1)
+                }
+                Spacer(minLength: 4)
+                Button {
+                    guard let selectedPoint else { return }
+                    UIPasteboard.general.string =
+                        CoordinateParser.format([selectedPoint])
+                    appState.statusMessage = "已複製座標"
+                } label: {
+                    Label("複製座標", systemImage: "doc.on.doc")
+                        .font(.subheadline.bold())
+                        .foregroundStyle(Color(red: 0.2, green: 0.75,
+                                               blue: 0.9))
+                        .singleLine()
+                        .fixedSize(horizontal: true, vertical: false)
+                }
+                .disabled(selectedPoint == nil)
+                .layoutPriority(2)
+            }
+            .padding(.trailing, 52)
+            if let status = appState.statusMessage {
+                Text(status)
+                    .font(.caption)
+                    .foregroundStyle(.white.opacity(0.75))
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            Button { locateToSelectedPoint() } label: {
+                HStack(spacing: 8) {
+                    Image(systemName: "paperplane.fill")
+                    Text("定位到此")
+                }
+                .font(.headline).foregroundStyle(.white)
+                .singleLine()
+                .frame(maxWidth: .infinity).padding(.vertical, 15)
+                .background(brightBlue,
+                            in: RoundedRectangle(cornerRadius: 14))
+            }
+            .disabled(selectedPoint == nil)
+            .opacity(selectedPoint == nil ? 0.5 : 1)
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 14)
+        .background(Color(red: 0.08, green: 0.12, blue: 0.16).opacity(0.92),
+                    in: RoundedRectangle(cornerRadius: 20))
+        .padding(.bottom, 8)
+    }
+
+    // 定位到此：座標送 LocationSimulator；未連線先連線（connect 會
+    // 補送 lastSentPoint），成功才把引擎目前位置移到該點（橘色箭頭），
+    // 失敗如實顯示錯誤，不假裝已定位。
+    private func locateToSelectedPoint() {
+        guard let point = selectedPoint else { return }
+        let coordinateText = String(format: "%.6f, %.6f",
+                                    point.latitude, point.longitude)
+        appState.statusMessage = "正在定位到 \(coordinateText)…"
+        Task {
+            if let error = await appState.simulator.ensureSimulating(
+                point: point) {
+                // 完整錯誤跳 alert，不只塞在小字狀態列被截斷忽略。
+                appState.statusMessage = "定位失敗"
+                appState.locationAlert = error
+            } else {
+                engine.load(points: [point], name: "地圖選取位置",
+                            mode: .single)
+                engine.start()
+                appState.statusMessage = "已定位到 \(coordinateText)"
+            }
+        }
+    }
+
+    // MARK: - 搜尋列
 
     private var searchBar: some View {
         HStack {
@@ -112,6 +321,7 @@ struct MapHomeView: View {
         let query = searchText.trimmingCharacters(in: .whitespaces)
         guard !query.isEmpty else { return }
         if let point = CoordinateParser.parseSingle(query) {
+            selectedPoint = point
             appState.loadPoints([point], name: "搜尋座標", mode: .single)
             camera = .region(MKCoordinateRegion(
                 center: point.coordinate,
@@ -127,6 +337,7 @@ struct MapHomeView: View {
                 let point = CoordinatePoint(latitude: coordinate.latitude,
                                             longitude: coordinate.longitude,
                                             name: item.name)
+                selectedPoint = point
                 appState.loadPoints([point], name: item.name ?? query,
                                     mode: .single)
                 camera = .region(MKCoordinateRegion(
@@ -138,41 +349,70 @@ struct MapHomeView: View {
         }
     }
 
-    // 原版：一整塊膠囊狀半透明深色底，文字橫排不換行。
-    // 右側直式分頁在畫面中下段，頂部狀態列不需要 trailing 避讓
-    // （舊版 trailing 64 把可用寬度壓掉，文字才被擠成直排）。
+    // MARK: - 狀態列／模式列
+
+    // 原版：三個分開的小膠囊（● 已準備／Wi-Fi / 其他路徑／當地 日期時間），
+    // 不是一整塊大膠囊，也沒有右側大時間（與當地時間重複又擠壓截斷）。
     private var statusRow: some View {
-        HStack(spacing: 10) {
-            Label(engine.isRunning ? "路線執行中"
-                    : (engine.state == .paused ? "路線已暫停" : appState.simulator.stateText),
-                  systemImage: "circle.fill")
-                .font(.footnote.bold())
-                .singleLine()
-                .layoutPriority(3)
-            Label("Wi-Fi", systemImage: "wifi")
-                .font(.footnote)
-                .singleLine()
-                .layoutPriority(2)
-            Text("當地 \(Self.dateFormatter.string(from: Date()))")
-                .font(.footnote)
-                .singleLine(scale: 0.7)
-                .layoutPriority(1)
-            Spacer(minLength: 4)
-            VStack(alignment: .trailing, spacing: 0) {
-                Image(systemName: "location.north.circle.fill")
-                    .foregroundStyle(.cyan)
-                Text(Self.timeFormatter.string(from: Date()))
-                    .font(.subheadline.bold())
-                    .singleLine()
+        HStack(spacing: 6) {
+            statusCapsule {
+                HStack(spacing: 5) {
+                    Circle().fill(statusDotColor)
+                        .frame(width: 8, height: 8)
+                    Text(statusCapsuleText)
+                        .font(.caption.bold())
+                        .foregroundStyle(statusDotColor)
+                        .singleLine(scale: 0.65)
+                }
             }
-            .fixedSize(horizontal: true, vertical: false)
-            .layoutPriority(3)
+            statusCapsule {
+                Label("Wi-Fi / 其他路徑", systemImage: "wifi")
+                    .font(.caption)
+                    .foregroundStyle(.white)
+                    .singleLine(scale: 0.65)
+            }
+            statusCapsule {
+                Text("當地 \(Self.dateFormatter.string(from: Date()))")
+                    .font(.caption)
+                    .foregroundStyle(.white)
+                    .singleLine(scale: 0.65)
+            }
+            Spacer(minLength: 0)
         }
-        .foregroundStyle(.white)
-        .padding(.horizontal, 14)
-        .padding(.vertical, 8)
-        .frame(maxWidth: .infinity)
-        .background(Color.black.opacity(0.45), in: Capsule())
+    }
+
+    private func statusCapsule<Content: View>(
+        @ViewBuilder content: () -> Content
+    ) -> some View {
+        content()
+            .padding(.horizontal, 10)
+            .padding(.vertical, 6)
+            .background(Color.black.opacity(0.5), in: Capsule())
+            .layoutPriority(1)
+    }
+
+    private var statusCapsuleText: String {
+        if engine.isRunning { return "路線執行中" }
+        if engine.state == .paused { return "路線已暫停" }
+        switch appState.simulator.state {
+        case .paired: return "已準備"
+        case .simulating: return "模擬中"
+        case .connecting: return "連線中"
+        case .unpaired: return "未配對"
+        case .unavailable: return "連線失敗"
+        }
+    }
+
+    private var statusDotColor: Color {
+        if engine.isRunning { return .green }
+        if engine.state == .paused { return .orange }
+        switch appState.simulator.state {
+        case .paired, .simulating: return Color(red: 0.2, green: 0.75,
+                                                blue: 0.9)
+        case .connecting: return .orange
+        case .unpaired: return .gray
+        case .unavailable: return .red
+        }
     }
 
     private static let dateFormatter: DateFormatter = {
@@ -181,26 +421,20 @@ struct MapHomeView: View {
         return f
     }()
 
-    private static let timeFormatter: DateFormatter = {
-        let f = DateFormatter()
-        f.dateFormat = "HH:mm"
-        return f
-    }()
-
     // 膠囊分段控制，四個模式（單點／編輯／種花／跳躍）等分寬度，
-    // 選中項有膠囊底。每項 frame(maxWidth: .infinity) 等分，
+    // 選中項灰底膠囊。每項 frame(maxWidth: .infinity) 等分，
     // 不用固定水平內距（固定內距總寬超過可用寬度會把文字擠成直排）。
     private var modeRow: some View {
         HStack(spacing: 2) {
             ForEach(RouteMode.allCases, id: \.self) { m in
                 Button { selectMode(m) } label: {
                     Text(m.rawValue)
-                        .font(.footnote.bold())
+                        .font(.subheadline.bold())
                         .singleLine(scale: 0.7)
                         .frame(maxWidth: .infinity)
-                        .padding(.vertical, 8)
+                        .padding(.vertical, 9)
                         .background(engine.mode == m
-                                        ? Color.white.opacity(0.28) : .clear,
+                                        ? Color.white.opacity(0.3) : .clear,
                                     in: Capsule())
                         .contentShape(Capsule())
                 }
@@ -217,8 +451,13 @@ struct MapHomeView: View {
         engine.mode = mode
     }
 
+    // MARK: - 路線資訊卡（編輯／種花／跳躍）
+
+    // 避讓右側直式分頁只加在會被分頁掃到的上半部（標題列 trailing），
+    // 下半部（速度列、開始路線列）在分頁下方，用整寬——舊版整卡
+    // trailing 84 把速度列壓窄，「跳躍設定・30 m」才被截斷。
     private var infoCard: some View {
-        VStack(spacing: 12) {
+        VStack(spacing: 10) {
             Button {
                 withAnimation { cardExpanded.toggle() }
             } label: {
@@ -235,15 +474,7 @@ struct MapHomeView: View {
                         .singleLine()
                         .fixedSize(horizontal: true, vertical: false)
                         .layoutPriority(2)
-                    // 狀態訊息可長可短：佔剩餘寬度、單行截斷，
-                    // 優先級最低，先被壓縮，不擠壓標題與按鈕。
-                    Text(appState.statusMessage ?? engine.progressText)
-                        .font(.footnote)
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                        .truncationMode(.tail)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .layoutPriority(0)
+                    Spacer(minLength: 4)
                     Button { engine.clear() } label: {
                         Image(systemName: "trash.fill").foregroundStyle(.red)
                             .frame(width: 40, height: 34)
@@ -269,6 +500,14 @@ struct MapHomeView: View {
                     }
                     .layoutPriority(1)
                 }
+                .padding(.trailing, 52)
+                // 狀態／進度獨立一行整寬顯示（可換行），不再與標題、
+                // 按鈕擠同一行被截成「目前...」。
+                Text(appState.statusMessage ?? engine.progressText)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .fixedSize(horizontal: false, vertical: true)
                 if engine.mode == .flower {
                     // 教學種花控制卡：輪次開始時間＋輕點地圖加入第一點。
                     // 輪次多時橫向捲動，不把文字擠成直排。
@@ -293,69 +532,41 @@ struct MapHomeView: View {
                             .singleLine()
                     }
                 }
-                if engine.mode == .single, let point = engine.points.first {
-                    // 教學單點卡：座標＋複製座標＋定位到此。
-                    HStack(spacing: 8) {
-                        Text(String(format: "%.6f, %.6f",
-                                    point.latitude, point.longitude))
-                            .font(.footnote.monospacedDigit())
-                            .foregroundStyle(.secondary)
-                            .singleLine(scale: 0.7)
-                            .layoutPriority(1)
-                        Spacer(minLength: 4)
-                        Button {
-                            UIPasteboard.general.string =
-                                CoordinateParser.format([point])
-                            appState.statusMessage = "已複製座標"
-                        } label: {
-                            Label("複製座標", systemImage: "doc.on.doc")
-                                .font(.footnote.bold()).foregroundStyle(teal)
-                                .singleLine()
-                                .fixedSize(horizontal: true, vertical: false)
-                        }
-                        .layoutPriority(2)
-                    }
-                    Button {
-                        engine.togglePlayPause()
-                    } label: {
-                        Label("定位到此", systemImage: "location.north.fill")
-                            .font(.headline).foregroundStyle(.white)
-                            .singleLine()
-                            .frame(maxWidth: .infinity).padding(.vertical, 14)
-                            .background(teal, in: Capsule())
-                    }
-                }
-                HStack(spacing: 8) {
+                HStack(spacing: 6) {
                     Text("\(Int(engine.speedKmh)) km/h")
-                        .foregroundStyle(teal).font(.subheadline.bold())
+                        .foregroundStyle(teal).font(.footnote.bold())
                         .singleLine()
                         .fixedSize(horizontal: true, vertical: false)
                         .layoutPriority(2)
                     Button { engine.speedKmh -= 5 } label: {
-                        Image(systemName: "minus").frame(width: 44, height: 40)
+                        Image(systemName: "minus").frame(width: 40, height: 38)
                             .background(Color.teal.opacity(0.15), in: Capsule())
                     }
                     .layoutPriority(1)
                     Button { engine.speedKmh += 5 } label: {
-                        Image(systemName: "plus").frame(width: 44, height: 40)
+                        Image(systemName: "plus").frame(width: 40, height: 38)
                             .background(Color.teal.opacity(0.15), in: Capsule())
                     }
                     .layoutPriority(1)
-                    Spacer(minLength: 4)
+                    Spacer(minLength: 2)
+                    // 設定入口文字完整顯示：fixedSize 不截斷，
+                    // 寬度不足時先縮字體（singleLine scale）。
                     if engine.mode == .flower {
                         Button { showFlowerSettings = true } label: {
                             Text("種花設定・\(FlowerSettingsView.loadRounds().count) 輪 ›")
-                                .singleLine(scale: 0.7)
+                                .singleLine(scale: 0.65)
+                                .fixedSize(horizontal: true, vertical: false)
                         }
                         .font(.footnote.bold()).foregroundStyle(teal)
-                        .layoutPriority(1)
+                        .layoutPriority(2)
                     } else {
                         Button { showJumpSettings = true } label: {
                             Text("跳躍設定・\(Int(engine.jumpRadiusMeters)) m ›")
-                                .singleLine(scale: 0.7)
+                                .singleLine(scale: 0.65)
+                                .fixedSize(horizontal: true, vertical: false)
                         }
                         .font(.footnote.bold()).foregroundStyle(teal)
-                        .layoutPriority(1)
+                        .layoutPriority(2)
                     }
                 }
                 HStack(spacing: 8) {
@@ -367,7 +578,7 @@ struct MapHomeView: View {
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
                     .layoutPriority(2)
-                    Button { engine.togglePlayPause() } label: {
+                    Button { appState.togglePlayPause() } label: {
                         Label(engine.isRunning ? "暫停路線" : "開始路線",
                               systemImage: engine.isRunning ? "pause.fill" : "play.fill")
                             .font(.headline).foregroundStyle(.white)
@@ -387,10 +598,7 @@ struct MapHomeView: View {
                 }
             }
         }
-        // 內容 trailing 84 避開右側直式分頁（寬約 76pt，靠右）；
-        // 卡片底延伸到分頁下方沒關係，文字與按鈕不被遮住。
-        .padding(.leading, 14)
-        .padding(.trailing, 84)
+        .padding(.horizontal, 14)
         .padding(.vertical, 14)
         .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 24))
         .padding(.bottom, 8)

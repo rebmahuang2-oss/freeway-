@@ -155,3 +155,11 @@ tunnel 不能內建在 FreeWay 裡，必須另外安裝 **LocalDevVPN**（App St
   回 200；正確 headers 無身分打 feed/group/license 回 401（路由存在只缺身分）。
   register POST 與帶身分 feed 未能 curl 驗證（核准逾時），需實機確認；
   分享者 profile 建立流程與發布格式仍未還原，失敗會如實顯示錯誤。
+
+## 2026-12-20 定位連不上修正
+- remotepairing port 不是固定的 49152（重開機後第一個服務才拿到，之後會變）；改用 Bonjour `_remotepairing._tcp` 找實際 port（Info.plist 加 NSBonjourServices），找不到退回 49152。
+- 「開始路線」舊版從未呼叫 connect，座標被靜默丟掉；現在開始前先連線並送第一點，失敗跳 alert。
+- 單點「定位到此」失敗跳完整錯誤 alert；狀態膠囊顯示紅色「連線失敗」。
+- 設定→手機與連線新增「連線診斷」逐步紀錄（配對檔／Bonjour port／LocalDevVPN TCP／配對驗證 tunnel 定位服務／送座標），可複製回報。
+- Rust：每步錯誤標明步驟（配對檔解析／pair verify／validate pairing／tunnel／RSD／dtservicehub／channel）；AdapterHandle 改與 session 同壽命，避免 tunnel I/O task 提早結束；read_message 加逾時。
+- 實測：Wi-Fi 開啟（remotepairing 需要）、LocalDevVPN Connect、開發者模式開，進設定→手機與連線按「連線定位服務」，看診斷紀錄卡在哪一步並截圖回報。

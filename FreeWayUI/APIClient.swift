@@ -1,41 +1,46 @@
 import Foundation
+import CryptoKit
+import Security
 
-// 原版伺服器 API client 骨架。
-// 端點由原 IPA 字串確認：
-//   https://mushgo-control.coco394.workers.dev
-//   /api/ios-mobile/group/list、/api/ios-mobile/group/、
-//   /api/ios-mobile/community、/api/ios-mobile/community/phantom-load、
-//   /api/ios-mobile/route/share、/api/ios-mobile/route/、
-//   /api/ios-mobile/register、/api/ios-mobile/identity/、
-//   /api/ios-mobile/license/status、/api/ios-mobile/backup、
-//   wss://mushgo-control.coco394.workers.dev/api/group/socket
-// ⚠️ 請求/回應 JSON 欄位與身分驗證方式無法從字串確認，以下欄位為
-// 寬鬆解碼（多種常見欄位名都接受），實際格式需用真實帳號流量驗證；
-// 若伺服器要求授權（license/identity 綁定），未授權時會回錯誤，
-// UI 會如實顯示，不會假裝載入成功。
+// 原版伺服器 API client。
+// 端點：https://mushgo-control.coco394.workers.dev/api/ios-mobile/...
 //
-// 身分驗證（2026-12-19 實機啾遊回 426 ios_mobile_access_denied 後查原版）：
-// 原 IPA strings 證據：
-//   - X- 開頭 header 只有 X-Phantom-Protocol / X-Phantom-Public-Key；
-//     無 Authorization、無 User-Agent 字串 → 身分不是走標準授權 header。
-//   - 端點有 /api/ios-mobile/register、/api/ios-mobile/capabilities、
-//     /api/ios-mobile/identity/、/api/ios-mobile/license/status 等；
-//     register 旁有字串 "freeway-ios-mobile:"、
-//     "fwCloudIdentityEstablished"、Keychain service
-//     "app.freeway.mobile.cloud-identity-v1"、
-//     "FreeWayIdentity/recovery-v1.json"。
-//   - 型別：PhantomClient.cloudIdentity() -> Identity、
-//     MobileModel.refreshLicense(activate:redeemCode:)、LicenseReceipt /
-//     LicenseLease（欄位名 token / expiresAt / receipt / leaseUntil）、
-//     AppIdentity（更新檢查用，含 version / build）。
-//   - CryptoKit 只用 SHA256 + AES.GCM，無非對稱簽章 → 身分應是
-//     register 發給的對稱 token/識別，存 Keychain 後隨請求帶上。
-// 猜測（無法從 strings 確認，需真實流量驗證）：register 的請求/回應欄位、
-// token 隨請求傳遞的位置（header 名 / query / body）。以下寬鬆實作：
-// 首次先 POST register（帶 deviceId + 版本 1.2.1 / build 161），
-// 回應寬鬆撈 token/identityId/clientId 存起來，之後每個請求同時帶
-// 版本與身分 header + query；收到 426 會清掉身分、重新 register 後重試一次。
-// 若猜測錯誤，仍會回 426，UI 顯示友善訊息，不假裝成功。
+// 身分協定（2026-12-20 由原版 IPA 反組譯 PhantomClient.request /
+// register / readOrRegisterIdentity / fingerprint 確認，並 curl 實測）：
+//   - 每個請求固定 headers（缺了就回 426 ios_mobile_access_denied，
+//     已實測：無 headers 打 capabilities = 426）：
+//       Content-Type: application/json
+//       X-App-Product: IOS_MOBILE
+//       X-App-Version: 1.0.0-ios.2   （協定版號，不是 App 版號 1.2.1）
+//       X-App-Build: <CFBundleVersion>（原版 161）
+//     有身分時再加 X-Device-ID / X-Device-Token。
+//     原版不送自訂 User-Agent / Authorization。
+//   - capabilities 實測 200：{ok,product:"IOS_MOBILE",
+//     version:"1.0.0-ios.2",licenseProtocol:1,cryptoVersion:2,
+//     enabled:true,directImportOnly:true,shareProtocol:1,
+//     communityProtocol:1,shareSettingsProtocol:2,groupProtocol:1}
+//   - 身分建立：本機產生 32-byte 隨機 seed（Keychain service
+//     app.freeway.mobile.cloud-identity-v1、account "seed"），
+//     fingerprint = hex(SHA256("freeway-ios-mobile:" + seed))，
+//     POST /api/ios-mobile/register body {"fingerprint": ...}，
+//     回應 {ok, product:"IOS_MOBILE", deviceId:"IM-<32 hex>",
+//     deviceToken:"<48 hex>"}（原版以 regex 驗證這三項）。
+//     Identity{deviceID, token} JSON 存 Keychain account "identity"，
+//     並設 UserDefaults fwCloudIdentityEstablished。
+//   - 受保護端點無身分實測回 401 ios_mobile_access_denied（非 426）；
+//     426 是 headers/版本不對。license 與身分是兩回事：register
+//     不需付費授權，license/status 回 LicenseReceipt
+//     {product,ok,deviceId,status,allowed,activatedAt,expiresAt,
+//     serverTime,leaseUntil,displayId} 決定定位等授權功能。
+//   - 啾遊列表：GET /api/ios-mobile/community/feed?kind=<kind>
+//     （kind: mushroom/pure/postcard/flower；分頁 before/lastId），
+//     回應 {items:[...], hasMore, serverTime}；item 欄位含 code、
+//     name/title、publisherName、region、kind/subtype、createdAt、
+//     expiresAt/validUntil。GET /community 本身實測 404。
+//   - 團體列表：GET /api/ios-mobile/group/list?scope=all（+cursor）。
+// ⚠️ register/community 的 POST/帶身分回應未能在本機 curl 驗證
+// （沙箱 POST 核准逾時，見交付回報）；格式依反組譯還原，
+// 需實機驗證。伺服器回錯誤時 UI 如實顯示，不假裝成功。
 struct GroupRoom: Identifiable, Equatable {
     var id: String
     var name: String
@@ -69,7 +74,7 @@ enum APIError: LocalizedError {
     var errorDescription: String? {
         switch self {
         case .accessDenied:
-            return "身分驗證未通過，請稍後再試。"
+            return "手機版身分或版本未通過驗證（伺服器拒絕），請重新整理再試。"
         case .http(let code, _):
             return "伺服器回應 \(code)，請稍後再試。"
         case .decoding:
@@ -92,164 +97,178 @@ final class APIClient {
 
     private init() {}
 
-    // MARK: - 雲端身分（register / identity，格式為猜測，見檔頭註解）
+    // MARK: - 雲端身分（register，格式見檔頭註解）
 
-    // key 名沿用原版字串：fwCloudIdentityEstablished 為原版旗標名；
-    // 其餘以原版 Keychain service 名為前綴（重製版先存 UserDefaults）。
-    private enum IdentityKey {
-        static let established = "fwCloudIdentityEstablished"
-        static let deviceID = "app.freeway.mobile.cloud-identity-v1.deviceId"
-        static let token = "app.freeway.mobile.cloud-identity-v1.token"
-        static let identityID = "app.freeway.mobile.cloud-identity-v1.identityId"
+    private struct Identity: Codable {
+        var deviceID: String
+        var token: String
     }
 
-    private var identityAttemptedThisLaunch = false
+    private static let keychainService = "app.freeway.mobile.cloud-identity-v1"
 
-    private var deviceID: String {
-        if let existing = UserDefaults.standard.string(forKey: IdentityKey.deviceID) {
-            return existing
-        }
-        let generated = UUID().uuidString
-        UserDefaults.standard.set(generated, forKey: IdentityKey.deviceID)
-        return generated
-    }
+    private var cachedIdentity: Identity?
+    private var identityTask: Task<Identity?, Never>?
 
-    private var identityToken: String? {
-        UserDefaults.standard.string(forKey: IdentityKey.token)
-    }
-
-    private var identityID: String? {
-        UserDefaults.standard.string(forKey: IdentityKey.identityID)
-    }
-
-    private var identityEstablished: Bool {
-        UserDefaults.standard.bool(forKey: IdentityKey.established)
-    }
-
-    // 首次需要時先 register 取得身分；失敗不擋下後續請求，
-    // 讓真正的端點錯誤如實浮現（每啟動最多自動試一次，426 時強制重試）。
-    private func ensureIdentity(force: Bool = false) async {
-        if identityEstablished && !force { return }
-        if identityAttemptedThisLaunch && !force { return }
-        identityAttemptedThisLaunch = true
-        // 猜測欄位：原版字串確認有 deviceId / version / build / capabilities。
-        let os = ProcessInfo.processInfo.operatingSystemVersion
-        let body: [String: Any] = [
-            "deviceId": deviceID,
-            "version": Self.appVersion,
-            "build": Self.appBuild,
-            "platform": "ios",
-            "bundleId": Self.bundleID,
-            "osVersion": "\(os.majorVersion).\(os.minorVersion).\(os.patchVersion)",
-            "capabilities": ["community", "group", "phantom", "route"],
+    // 原版固定 headers；X-App-Build 讀實際 CFBundleVersion。
+    static var appHeaders: [String: String] {
+        let build = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion")
+            as? String ?? String(appBuild)
+        return [
+            "Content-Type": "application/json",
+            "X-App-Product": "IOS_MOBILE",
+            "X-App-Version": "1.0.0-ios.2",
+            "X-App-Build": build,
         ]
-        guard let data = try? await rawRequest(
-                path: "/api/ios-mobile/register", method: "POST",
-                jsonBody: body, includeIdentity: false),
-              let object = try? JSONSerialization.jsonObject(with: data)
-                as? [String: Any] else { return }
-        // 寬鬆撈身分欄位（可能巢狀在 identity/data 裡）。
-        let scopes = [object,
-                      object["identity"] as? [String: Any],
-                      object["data"] as? [String: Any]].compactMap { $0 }
-        for scope in scopes {
-            if let token = scope["token"] as? String
-                ?? scope["accessToken"] as? String, !token.isEmpty {
-                UserDefaults.standard.set(token, forKey: IdentityKey.token)
-            }
-            if let id = scope["identityId"] as? String
-                ?? scope["identityID"] as? String
-                ?? scope["clientId"] as? String
-                ?? scope["id"] as? String, !id.isEmpty {
-                UserDefaults.standard.set(id, forKey: IdentityKey.identityID)
-            }
-        }
-        UserDefaults.standard.set(true, forKey: IdentityKey.established)
     }
 
-    private func clearIdentity() {
-        UserDefaults.standard.set(false, forKey: IdentityKey.established)
-        UserDefaults.standard.removeObject(forKey: IdentityKey.token)
-        UserDefaults.standard.removeObject(forKey: IdentityKey.identityID)
+    // 給 PhantomClient 共用：確保身分後回傳完整 headers。
+    func authorizedHeaders() async -> [String: String] {
+        var headers = Self.appHeaders
+        if let identity = await ensureIdentity() {
+            headers["X-Device-ID"] = identity.deviceID
+            headers["X-Device-Token"] = identity.token
+        }
+        return headers
+    }
+
+    private func ensureIdentity(forceRegister: Bool = false) async -> Identity? {
+        if !forceRegister, let cachedIdentity { return cachedIdentity }
+        if !forceRegister, let stored = Self.loadIdentity() {
+            cachedIdentity = stored
+            return stored
+        }
+        if let identityTask, !forceRegister {
+            return await identityTask.value
+        }
+        let task = Task<Identity?, Never> { [weak self] in
+            guard let self else { return nil }
+            let registered = try? await self.register()
+            if let registered {
+                self.cachedIdentity = registered
+                Self.saveIdentity(registered)
+                UserDefaults.standard.set(
+                    true, forKey: "fwCloudIdentityEstablished")
+            }
+            return registered
+        }
+        identityTask = task
+        let result = await task.value
+        identityTask = nil
+        return result
+    }
+
+    // POST /register {"fingerprint": hex(SHA256("freeway-ios-mobile:"+seed))}
+    private func register() async throws -> Identity {
+        let seed = Self.loadOrCreateSeed()
+        var material = Data("freeway-ios-mobile:".utf8)
+        material.append(seed)
+        let fingerprint = SHA256.hash(data: material)
+            .map { String(format: "%02x", $0) }.joined()
+        let data = try await rawRequest(
+            path: "/api/ios-mobile/register", method: "POST",
+            jsonBody: ["fingerprint": fingerprint], identity: nil)
+        guard let object = try? JSONSerialization.jsonObject(with: data)
+                as? [String: Any],
+              (object["ok"] as? Bool) == true,
+              (object["product"] as? String) == "IOS_MOBILE",
+              let deviceID = object["deviceId"] as? String,
+              let token = object["deviceToken"] as? String,
+              deviceID.range(of: #"^IM-[a-f0-9]{32}$"#,
+                             options: .regularExpression) != nil,
+              token.range(of: #"^[a-f0-9]{48}$"#,
+                          options: .regularExpression) != nil
+        else { throw APIError.decoding }
+        return Identity(deviceID: deviceID, token: token)
+    }
+
+    // MARK: Keychain（service/account 沿用原版）
+
+    private static func keychainRead(account: String) -> Data? {
+        let query: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: keychainService,
+            kSecAttrAccount as String: account,
+            kSecReturnData as String: true,
+            kSecMatchLimit as String: kSecMatchLimitOne,
+        ]
+        var item: CFTypeRef?
+        guard SecItemCopyMatching(query as CFDictionary, &item)
+                == errSecSuccess else { return nil }
+        return item as? Data
+    }
+
+    private static func keychainWrite(account: String, data: Data) {
+        let query: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: keychainService,
+            kSecAttrAccount as String: account,
+        ]
+        SecItemDelete(query as CFDictionary)
+        var add = query
+        add[kSecValueData as String] = data
+        add[kSecAttrAccessible as String]
+            = kSecAttrAccessibleAfterFirstUnlock
+        SecItemAdd(add as CFDictionary, nil)
+    }
+
+    private static func loadIdentity() -> Identity? {
+        guard let data = keychainRead(account: "identity") else { return nil }
+        return try? JSONDecoder().decode(Identity.self, from: data)
+    }
+
+    private static func saveIdentity(_ identity: Identity) {
+        if let data = try? JSONEncoder().encode(identity) {
+            keychainWrite(account: "identity", data: data)
+        }
+    }
+
+    private static func loadOrCreateSeed() -> Data {
+        if let seed = keychainRead(account: "seed"), seed.count == 32 {
+            return seed
+        }
+        var bytes = [UInt8](repeating: 0, count: 32)
+        _ = SecRandomCopyBytes(kSecRandomDefault, bytes.count, &bytes)
+        let seed = Data(bytes)
+        keychainWrite(account: "seed", data: seed)
+        return seed
     }
 
     // MARK: - 請求核心
 
     private func request(path: String, method: String = "GET",
                          jsonBody: [String: Any]? = nil) async throws -> Data {
-        await ensureIdentity()
+        let identity = await ensureIdentity()
         do {
             return try await rawRequest(path: path, method: method,
                                         jsonBody: jsonBody,
-                                        includeIdentity: true)
+                                        identity: identity)
         } catch APIError.accessDenied {
-            // 身分被拒：清掉舊身分、重新 register 後重試一次。
-            clearIdentity()
-            await ensureIdentity(force: true)
+            // 身分被拒（401/426）：以同一 seed 重新 register 後重試一次。
+            cachedIdentity = nil
+            let refreshed = await ensureIdentity(forceRegister: true)
             return try await rawRequest(path: path, method: method,
                                         jsonBody: jsonBody,
-                                        includeIdentity: true)
+                                        identity: refreshed)
         }
     }
 
     private func rawRequest(path: String, method: String,
                             jsonBody: [String: Any]?,
-                            includeIdentity: Bool) async throws -> Data {
-        var components = URLComponents(
-            url: baseURL.appendingPathComponent(path),
-            resolvingAgainstBaseURL: false)!
-        if includeIdentity {
-            // 猜測：身分/版本也可能走 query，一併帶上（伺服器通常忽略多餘參數）。
-            var query = [
-                URLQueryItem(name: "deviceId", value: deviceID),
-                URLQueryItem(name: "version", value: Self.appVersion),
-                URLQueryItem(name: "build", value: String(Self.appBuild)),
-            ]
-            if let identityID {
-                query.append(URLQueryItem(name: "identityId", value: identityID))
-            }
-            if let identityToken {
-                query.append(URLQueryItem(name: "token", value: identityToken))
-            }
-            components.queryItems = query
+                            identity: Identity?) async throws -> Data {
+        guard let url = URL(string: baseURL.absoluteString + path) else {
+            throw APIError.decoding
         }
-        var req = URLRequest(url: components.url!)
+        var req = URLRequest(url: url)
         req.httpMethod = method
-        req.setValue("application/json", forHTTPHeaderField: "Accept")
-        // 猜測 header：原版無 User-Agent / 版本 header 字串，
-        // 但 426 訊息明言「身分或版本未通過驗證」，故把已知版本帶上。
-        let os = ProcessInfo.processInfo.operatingSystemVersion
-        req.setValue("FreeWayMobile/\(Self.appVersion) (build \(Self.appBuild); iPhone; iOS \(os.majorVersion).\(os.minorVersion))",
-                     forHTTPHeaderField: "User-Agent")
-        req.setValue(Self.appVersion, forHTTPHeaderField: "X-App-Version")
-        req.setValue(String(Self.appBuild), forHTTPHeaderField: "X-App-Build")
-        if includeIdentity {
-            req.setValue(deviceID, forHTTPHeaderField: "X-Device-Id")
-            if let identityID {
-                req.setValue(identityID, forHTTPHeaderField: "X-Identity-Id")
-            }
-            if let identityToken {
-                req.setValue(identityToken, forHTTPHeaderField: "X-Identity-Token")
-                req.setValue("Bearer \(identityToken)",
-                             forHTTPHeaderField: "Authorization")
-            }
+        for (field, value) in Self.appHeaders {
+            req.setValue(value, forHTTPHeaderField: field)
+        }
+        if let identity, !identity.deviceID.isEmpty {
+            req.setValue(identity.deviceID, forHTTPHeaderField: "X-Device-ID")
+            req.setValue(identity.token, forHTTPHeaderField: "X-Device-Token")
         }
         if let jsonBody {
-            req.setValue("application/json", forHTTPHeaderField: "Content-Type")
-            var body = jsonBody
-            if includeIdentity {
-                // 猜測：身分欄位也可能放 body；不覆蓋呼叫端已給的值。
-                if body["deviceId"] == nil { body["deviceId"] = deviceID }
-                if body["version"] == nil { body["version"] = Self.appVersion }
-                if body["build"] == nil { body["build"] = Self.appBuild }
-                if let identityID, body["identityId"] == nil {
-                    body["identityId"] = identityID
-                }
-                if let identityToken, body["token"] == nil {
-                    body["token"] = identityToken
-                }
-            }
-            req.httpBody = try? JSONSerialization.data(withJSONObject: body)
+            req.httpBody = try? JSONSerialization.data(withJSONObject: jsonBody)
         }
         let data: Data
         let response: URLResponse
@@ -260,7 +279,8 @@ final class APIClient {
         }
         if let http = response as? HTTPURLResponse, http.statusCode != 200 {
             let body = String(decoding: data.prefix(200), as: UTF8.self)
-            if http.statusCode == 426 || body.contains("ios_mobile_access_denied") {
+            if http.statusCode == 426 || http.statusCode == 401
+                || body.contains("ios_mobile_access_denied") {
                 throw APIError.accessDenied
             }
             throw APIError.http(http.statusCode, body)
@@ -300,7 +320,7 @@ final class APIClient {
     // MARK: - 團體
 
     func fetchGroupRooms() async throws -> [GroupRoom] {
-        let data = try await request(path: "/api/ios-mobile/group/list")
+        let data = try await request(path: "/api/ios-mobile/group/list?scope=all")
         return try parseList(data).map { dict in
             GroupRoom(
                 id: string(dict, ["id", "roomId", "code"]),
@@ -326,8 +346,10 @@ final class APIClient {
 
     // MARK: - 社群（啾遊／啾菇）
 
-    func fetchCommunity() async throws -> [CommunityMushroom] {
-        let data = try await request(path: "/api/ios-mobile/community")
+    // kind: mushroom（蘑菇）/ pure（純點）/ postcard（美片）/ flower（採果・圓種）
+    func fetchCommunity(kind: String = "mushroom") async throws -> [CommunityMushroom] {
+        let data = try await request(
+            path: "/api/ios-mobile/community/feed?kind=\(kind)")
         return try parseList(data).map { dict in
             var point: CoordinatePoint?
             if let lat = (dict["lat"] as? NSNumber)?.doubleValue
@@ -335,16 +357,18 @@ final class APIClient {
                let lng = (dict["lng"] as? NSNumber)?.doubleValue
                 ?? (dict["longitude"] as? NSNumber)?.doubleValue {
                 point = CoordinatePoint(latitude: lat, longitude: lng)
+            } else if let points = Self.parsePoints(dict).first {
+                point = points
             }
             let rawID = string(dict, ["id", "code"])
             return CommunityMushroom(
                 id: rawID.isEmpty ? UUID().uuidString : rawID,
                 title: string(dict, ["title", "name", "type"]),
-                place: string(dict, ["place", "location", "address"]),
+                place: string(dict, ["place", "location", "address", "region"]),
                 remainingText: string(dict, ["remaining", "remainingText", "expiresIn"]),
-                category: string(dict, ["category", "kind", "type"]),
+                category: string(dict, ["subtype", "category", "kind", "type"]),
                 point: point,
-                publisher: string(dict, ["publisher", "sharer", "author"]),
+                publisher: string(dict, ["publisherName", "publisher", "sharer", "author"]),
                 loadCount: int(dict, ["loadCount", "loads", "loadedCount"]),
                 nodeCount: int(dict, ["nodeCount", "nodes", "pointsCount"]),
                 durationText: durationText(dict),

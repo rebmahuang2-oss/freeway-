@@ -30,6 +30,10 @@ struct Session {
     // 'static 參照，disconnect 時回收（見 fw_disconnect）。
     client: LocationSimulationClient<'static, Box<dyn ReadWrite>>,
     server: *mut RemoteServerClient<Box<dyn ReadWrite>>,
+    // jktcp AdapterHandle 必須跟 session 同壽命：它的背景 I/O task
+    // 在最後一個 handle drop 時結束，tunnel 封包就沒人處理，
+    // 座標送不出去。舊版 handle 在 connect_inner 結束就 drop。
+    _adapter_handle: idevice::tcp::handle::AdapterHandle,
 }
 
 // Session 只在全域 Mutex 保護下、且只在 tokio runtime 的 block_on 內使用。
@@ -62,7 +66,9 @@ async fn connect_inner(
     port: u16,
     pairing_bytes: &[u8],
 ) -> Result<Session, IdeviceError> {
-    let mut pairing_file = RpPairingFile::from_bytes(pairing_bytes)?;
+    let mut pairing_file = RpPairingFile::from_bytes(pairing_bytes).map_err(|e| {
+        IdeviceError::InternalError(format!("配對檔解析失敗（不是 Remote pairing 檔？）：{e}"))
+    })?;
 
     // 1–2. remotepairing pair-verify
     let stream = tokio::time::timeout(
@@ -77,11 +83,21 @@ async fn connect_inner(
     })??;
     let socket = RpPairingSocket::new(stream);
     let mut client = RemotePairingClient::new(socket, "FreeWay");
-    client.attempt_pair_verify().await?;
-    client.validate_pairing(&mut pairing_file).await?;
+    client.attempt_pair_verify().await.map_err(|e| {
+        IdeviceError::InternalError(format!(
+            "配對驗證失敗（pair verify）：{e}。請確認開發者模式已開啟、配對檔是這支手機的 Remote pairing 檔"
+        ))
+    })?;
+    client.validate_pairing(&mut pairing_file).await.map_err(|e| {
+        IdeviceError::InternalError(format!(
+            "配對檔驗證失敗（validate pairing）：{e}。配對檔可能不是這支手機的，請重新產生 Remote pairing 檔匯入"
+        ))
+    })?;
 
     // 3. TLS-PSK tunnel
-    let tunnel_port = client.create_tcp_listener().await?;
+    let tunnel_port = client.create_tcp_listener().await.map_err(|e| {
+        IdeviceError::InternalError(format!("建立 tunnel listener 失敗：{e}"))
+    })?;
     let key = client.encryption_key().to_vec();
     let tunnel_stream = tokio::time::timeout(
         Duration::from_secs(8),
@@ -89,7 +105,11 @@ async fn connect_inner(
     )
     .await
     .map_err(|_| IdeviceError::InternalError("tunnel 連線逾時".into()))??;
-    let tunnel = connect_tls_psk_tunnel_native(tunnel_stream, &key).await?;
+    let tunnel = connect_tls_psk_tunnel_native(tunnel_stream, &key)
+        .await
+        .map_err(|e| {
+            IdeviceError::InternalError(format!("TLS-PSK tunnel 建立失敗：{e}"))
+        })?;
     let info = tunnel.info.clone();
 
     // 4. 軟體 TCP stack → RSD
@@ -99,15 +119,25 @@ async fn connect_inner(
     let mut adapter = idevice::tcp::adapter::Adapter::new(Box::new(inner), our_ip, their_ip);
     adapter.set_mss((info.mtu as usize).min(8192).saturating_sub(60));
     let mut handle = adapter.to_async_handle();
-    let rsd_stream = handle.connect(info.server_rsd_port).await?;
-    let mut handshake = RsdHandshake::new(rsd_stream).await?;
+    let rsd_stream = handle.connect(info.server_rsd_port).await.map_err(|e| {
+        IdeviceError::InternalError(format!("tunnel 內連 RSD 失敗：{e}"))
+    })?;
+    let mut handshake = RsdHandshake::new(rsd_stream).await.map_err(|e| {
+        IdeviceError::InternalError(format!("RSD handshake 失敗：{e}"))
+    })?;
 
     // 5–6. DVT location simulation channel
     let mut server =
         RemoteServerClient::<Box<dyn ReadWrite>>::connect_rsd(&mut handle, &mut handshake)
-            .await?;
-    // tools/location_simulation.rs 在開 channel 前先讀一則訊息。
-    let _ = server.read_message(0).await;
+            .await
+            .map_err(|e| {
+                IdeviceError::InternalError(format!(
+                    "連開發者定位服務（dtservicehub）失敗：{e}。請確認開發者模式已開啟"
+                ))
+            })?;
+    // tools/location_simulation.rs 在開 channel 前先讀一則訊息；
+    // 加逾時，沒訊息也不能卡住整條連線。
+    let _ = tokio::time::timeout(Duration::from_secs(5), server.read_message(0)).await;
     let server_ptr = Box::into_raw(Box::new(server));
     let server_ref: &'static mut RemoteServerClient<Box<dyn ReadWrite>> =
         unsafe { &mut *server_ptr };
@@ -116,12 +146,15 @@ async fn connect_inner(
         Err(e) => {
             // channel 開啟失敗要回收 leak 的 server，避免舊連線干擾重連。
             unsafe { drop(Box::from_raw(server_ptr)) };
-            return Err(e);
+            return Err(IdeviceError::InternalError(format!(
+                "開啟定位模擬 channel 失敗：{e}"
+            )));
         }
     };
     Ok(Session {
         client,
         server: server_ptr,
+        _adapter_handle: handle,
     })
 }
 

@@ -7,7 +7,8 @@ import CryptoKit
 //   - 端點：GET https://mushgo-control.coco394.workers.dev/api/ios-mobile/phantom/<code>
 //           /api/ios-mobile/phantom-key、/api/ios-mobile/phantom-share(-v2)、
 //           /api/ios-mobile/community/phantom-load
-//   - Headers：X-Phantom-Protocol、X-Phantom-Public-Key（僅此兩個 X- header）
+//   - Headers：X-Phantom-Protocol: 2、X-Phantom-Public-Key，
+//     外加 APIClient 的 X-App-*/X-Device-*（原版共用 request()）
 //   - Swift 端 CryptoKit 只用了 SHA256 + AES.GCM.open（SealedBox
 //     nonce/ciphertext/tag）+ SymmetricKey(data:)；沒有 Curve25519。
 //     → 座標是以對稱金鑰 AES-GCM 加密後傳回，App 本地解密。
@@ -75,8 +76,12 @@ final class PhantomClient {
         }
         var req = URLRequest(url: url)
         req.httpMethod = method
-        req.setValue("application/json", forHTTPHeaderField: "Accept")
-        req.setValue("1", forHTTPHeaderField: "X-Phantom-Protocol") // 猜測值
+        // 原版 request() 固定 headers + X-Device-ID/Token（缺了回 426），
+        // 幻影請求另外帶 X-Phantom-Protocol: 2（反組譯確認）。
+        for (field, value) in await APIClient.shared.authorizedHeaders() {
+            req.setValue(value, forHTTPHeaderField: field)
+        }
+        req.setValue("2", forHTTPHeaderField: "X-Phantom-Protocol")
         req.setValue(identityPublicKeyBase64,
                      forHTTPHeaderField: "X-Phantom-Public-Key")   // 猜測內容
         if let jsonBody {

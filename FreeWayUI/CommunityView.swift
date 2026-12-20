@@ -22,13 +22,18 @@ struct CommunityView: View {
     @State private var publishPlace = ""
     private let categories = ["蘑菇", "美片", "採果", "圓種", "純點"]
 
+    // 原版 feed kind：mushroom/pure/postcard/flower（伺服器已依 kind 篩選）。
+    private var feedKind: String {
+        switch category {
+        case "蘑菇": return "mushroom"
+        case "美片": return "postcard"
+        case "純點": return "pure"
+        default: return "flower" // 採果 / 圓種
+        }
+    }
+
     private var filtered: [CommunityMushroom] {
         items.filter { item in
-            // 伺服器分類格式未驗證：分類為空時不擋下，免得整頁空白。
-            let categoryMatches = item.category.isEmpty
-                || item.category.contains(category)
-                || item.title.contains(category)
-            guard categoryMatches else { return false }
             if mineOnly {
                 guard !sharerID.isEmpty, item.publisher == sharerID else { return false }
             }
@@ -113,6 +118,7 @@ struct CommunityView: View {
                 }
             }
             .task { await load() }
+            .onChange(of: category) { Task { await load() } }
             .alert("分享者 ID", isPresented: $showEditSharerID) {
                 TextField("輸入分享者 ID", text: $sharerIDDraft)
                     .textInputAutocapitalization(.never)
@@ -250,7 +256,7 @@ struct CommunityView: View {
         isLoading = true
         defer { isLoading = false }
         do {
-            items = try await APIClient.shared.fetchCommunity()
+            items = try await APIClient.shared.fetchCommunity(kind: feedKind)
             loadError = nil
         } catch {
             loadError = error.localizedDescription

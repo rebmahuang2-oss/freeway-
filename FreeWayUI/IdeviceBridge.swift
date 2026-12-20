@@ -19,7 +19,6 @@ final class IdeviceBridge: LocationSimulationBackend {
     }
 
     private let host = "10.7.0.1"
-    private let port: UInt16 = 49152
     // FFI 呼叫會 block（網路往返），全部丟到專用 queue，避免卡 UI。
     private let queue = DispatchQueue(label: "app.freeway.idevice", qos: .userInitiated)
 
@@ -41,9 +40,8 @@ final class IdeviceBridge: LocationSimulationBackend {
         }
     }
 
-    func connect(pairingData: Data) async throws {
+    func connect(pairingData: Data, port: UInt16) async throws {
         let host = self.host
-        let port = self.port
         try await run {
             pairingData.withUnsafeBytes { raw in
                 fw_connect(host, port,

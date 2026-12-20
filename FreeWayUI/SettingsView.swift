@@ -335,10 +335,36 @@ private struct PhoneConnectionSettingsView: View {
                 Button("連線定位服務") {
                     Task { await appState.simulator.connect() }
                 }
-                Text("連線前請先開啟 LocalDevVPN 並連線（免費簽名無法內建 tunnel，需外部 App 把連線繞回本機），並確認已開啟開發者模式。")
+                Text("連線前請先開啟 LocalDevVPN App 按 Connect（免費簽名無法內建 tunnel，需外部 App 把連線繞回本機），並確認已開啟開發者模式。沒開 LocalDevVPN，定位一定不會變。")
                     .font(.caption).foregroundStyle(.secondary)
+                Link("取得 LocalDevVPN",
+                     destination: URL(string:
+                        "https://apps.apple.com/search?term=LocalDevVPN")!)
                 if let error = appState.simulator.lastErrorMessage {
                     Text(error).font(.caption).foregroundStyle(.red)
+                        .textSelection(.enabled)
+                }
+            }
+            Section("連線診斷") {
+                LabeledContent("配對檔",
+                               value: appState.pairing.hasPairing
+                                   ? "已匯入" : "未匯入")
+                LabeledContent("定位服務狀態",
+                               value: appState.simulator.stateText)
+                if appState.simulator.diagnosticLog.isEmpty {
+                    Text("尚未連線過。按上方「連線定位服務」後，這裡會逐步顯示：配對檔、LocalDevVPN、配對驗證／tunnel／定位服務、送出座標。")
+                        .font(.caption).foregroundStyle(.secondary)
+                } else {
+                    ForEach(Array(appState.simulator.diagnosticLog
+                        .enumerated()), id: \.offset) { _, line in
+                        Text(line).font(.caption.monospaced())
+                            .textSelection(.enabled)
+                    }
+                    Button("複製診斷紀錄") {
+                        UIPasteboard.general.string =
+                            appState.simulator.diagnosticLog
+                                .joined(separator: "\n")
+                    }
                 }
             }
             Section("路線設定") {
