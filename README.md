@@ -135,3 +135,23 @@ tunnel 不能內建在 FreeWay 裡，必須另外安裝 **LocalDevVPN**（App St
   排程管理與 AppState 排程 watcher 全部移除。舊 library.json 相容：
   schedules 未知欄位自動忽略，舊路線模式為同心圓／排程者降為編輯模式，
   不會整包解碼失敗。剪貼簿「繞行一圈」保留（單圈圓周序列）。
+
+## 2026-12-20 實機回報修正（單點版面、啾遊 426）
+- 單點模式照原版：底部改專屬卡（左下「原始定位」小膠囊、「恢復 GPS」
+  橘色膠囊、深色座標卡＋「複製座標」、整寬藍色「➤ 定位到此」），
+  點地圖更新選取座標與藍色圖釘「地圖選取位置」，目前位置橘色箭頭；
+  其他模式維持路線資訊卡。狀態列改三個分開小膠囊
+  （● 已準備／Wi-Fi・其他路徑／當地 MM/dd HH:mm），移除右側大時間；
+  資訊卡「目前…」「跳躍設定・3…」截斷修正，文字完整顯示。
+- 啾遊 426 根因是 headers 送錯，不是授權。反組譯原版確認固定 headers：
+  X-App-Product: IOS_MOBILE、X-App-Version: 1.0.0-ios.2（協定版號）、
+  X-App-Build: 161，有身分再加 X-Device-ID / X-Device-Token。
+  身分：32-byte seed 存 Keychain（app.freeway.mobile.cloud-identity-v1），
+  fingerprint = hex(SHA256("freeway-ios-mobile:" + seed))，
+  POST /api/ios-mobile/register {"fingerprint": …} 取得 deviceId/deviceToken。
+  啾遊列表改 GET /api/ios-mobile/community/feed?kind=mushroom|pure|postcard|flower；
+  團體列表 GET /api/ios-mobile/group/list?scope=all。
+  curl 驗證：無 headers 打 capabilities 回 426（與實機相同），正確 headers
+  回 200；正確 headers 無身分打 feed/group/license 回 401（路由存在只缺身分）。
+  register POST 與帶身分 feed 未能 curl 驗證（核准逾時），需實機確認；
+  分享者 profile 建立流程與發布格式仍未還原，失敗會如實顯示錯誤。
