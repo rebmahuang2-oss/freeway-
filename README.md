@@ -36,7 +36,7 @@
 - 座標接收（教學版）：剪貼簿座標偵測、偵測後動作、到 iPhone 設定允許
   貼上、偏移網址偵測後動作分段 每次詢問/一般路徑/跳躍路徑/無動作
   （無動作時官網與複製的偏移網址都不載入）
-- 啾遊自取（教學版）：分類 蘑菇/美片/採果/團種/純點、搜尋名稱種類或
+- 啾遊自取（教學版）：分類 蘑菇/美片/採果/圓種/純點、搜尋名稱種類或
   分享者、我的發布、分享者 ID（可編輯）、發布、卡片（開花時間台灣
   時間/發布者/載入人數/節點/時長），點卡片載入幻影
 - 我的資料夾（教學版）：歷史紀錄、地標/路線分段、搜尋名稱地區或座標、
@@ -155,33 +155,3 @@ tunnel 不能內建在 FreeWay 裡，必須另外安裝 **LocalDevVPN**（App St
   回 200；正確 headers 無身分打 feed/group/license 回 401（路由存在只缺身分）。
   register POST 與帶身分 feed 未能 curl 驗證（核准逾時），需實機確認；
   分享者 profile 建立流程與發布格式仍未還原，失敗會如實顯示錯誤。
-
-## 2026-12-20 定位連不上修正
-- remotepairing port 不是固定的 49152（重開機後第一個服務才拿到，之後會變）；改用 Bonjour `_remotepairing._tcp` 找實際 port（Info.plist 加 NSBonjourServices），找不到退回 49152。
-- 「開始路線」舊版從未呼叫 connect，座標被靜默丟掉；現在開始前先連線並送第一點，失敗跳 alert。
-- 單點「定位到此」失敗跳完整錯誤 alert；狀態膠囊顯示紅色「連線失敗」。
-- 設定→手機與連線新增「連線診斷」逐步紀錄（配對檔／Bonjour port／LocalDevVPN TCP／配對驗證 tunnel 定位服務／送座標），可複製回報。
-- Rust：每步錯誤標明步驟（配對檔解析／pair verify／validate pairing／tunnel／RSD／dtservicehub／channel）；AdapterHandle 改與 session 同壽命，避免 tunnel I/O task 提早結束；read_message 加逾時。
-- 實測：Wi-Fi 開啟（remotepairing 需要）、LocalDevVPN Connect、開發者模式開，進設定→手機與連線按「連線定位服務」，看診斷紀錄卡在哪一步並截圖回報。
-
-## 2026-12-20 「定位到此」閃退修正
-- 最可能閃退點：Rust/idevice 內部 panic 未攔截，unwind 穿過 FFI 邊界
-  直接 abort App（舊版無 catch_unwind、tokio runtime 用 expect、
-  Mutex 中毒連鎖）。現在所有 FFI 入口包 catch_unwind，panic 轉成
-  錯誤字串跳 alert 並重置 session；Cargo 明確 panic="unwind"；
-  runtime 建立失敗回錯誤；Mutex 中毒自動回復；fw_last_error 字串
-  leak 成 'static，指標永遠有效不懸空。
-- Swift：probeLocalDevVPN 的 NWEndpoint.Port(rawValue:)! 強制解包
-  改 guard（port 0 不再閃退）；Bonjour/probe 的 finish 改鎖外
-  cancel/resume 防死鎖與 continuation 重複 resume；Bonjour 解析
-  連線只保留一條；connect 重入防護（連點不跑兩條連線互相斷開）；
-  路線 tick 送座標 in-flight 時跳過，避免 FFI queue 積壓。
-- IdeviceBridge：配對檔空/baseAddress nil/port 0/座標超範圍先擋下
-  不進 FFI；host 改 withCString 保證呼叫期間有效。
-- 診斷落檔：Swift 診斷紀錄每行同步寫
-  Application Support/FreeWayDiagnostics/connect-diagnostic.log，
-  Rust 每步（解析配對檔→TCP→pair verify→tunnel→RSD→dtservicehub
-  →送座標，含 panic 訊息）同步寫 rust-steps.log（新 FFI
-  fw_set_step_log_path）。閃退重開後設定→手機與連線→連線診斷
-  看得到上次卡在哪一步，可複製回報。
-- Rust host cargo check 通過；Swift 僅括號平衡靜態檢查，未編譯驗證。
