@@ -38,6 +38,13 @@ import Security
 //     name/title、publisherName、region、kind/subtype、createdAt、
 //     expiresAt/validUntil。GET /community 本身實測 404。
 //   - 團體列表：GET /api/ios-mobile/group/list?scope=all（+cursor）。
+//   - 分享者 profile（2026-12-21 反組譯 community() 呼叫點確認）：
+//     community(path, body) = /api/ios-mobile/community + path；
+//     讀取 GET /community/profile、建立/更名 POST /community/profile
+//     body {"nickname": 名稱}（CommunityProfileView.load/save）。
+//     只存本地名稱不算建立，蘑菇 feed 會回 409「請先建立分享者 ID」。
+//   - 團種加入/建立：POST /api/ios-mobile/group/join、/group/create
+//     body 含 roomId/password（反組譯小字串確認）。
 // ⚠️ register/community 的 POST/帶身分回應未能在本機 curl 驗證
 // （沙箱 POST 核准逾時，見交付回報）；格式依反組譯還原，
 // 需實機驗證。伺服器回錯誤時 UI 如實顯示，不假裝成功。
@@ -75,7 +82,14 @@ enum APIError: LocalizedError {
         switch self {
         case .accessDenied:
             return "手機版身分或版本未通過驗證（伺服器拒絕），請重新整理再試。"
-        case .http(let code, _):
+        case .http(let code, let body):
+            // 顯示伺服器 message 欄位（如 409 原因），不丟 raw JSON。
+            if let data = body.data(using: .utf8),
+               let obj = try? JSONSerialization.jsonObject(with: data)
+                   as? [String: Any],
+               let message = obj["message"] as? String, !message.isEmpty {
+                return "伺服器回應 \(code)：\(message)"
+            }
             return "伺服器回應 \(code)，請稍後再試。"
         case .decoding:
             return "伺服器回應格式無法解析（協定欄位待驗證）。"
@@ -330,23 +344,78 @@ final class APIClient {
         }
     }
 
+    // 團種：分享到啾遊自取的團體種花房間（原版 /group/list?，kind=group）。
+    func fetchGroupCards() async throws -> [CommunityMushroom] {
+        let rooms = try await fetchGroupRooms()
+        return rooms.map { room in
+            CommunityMushroom(
+                id: room.id.isEmpty ? UUID().uuidString : room.id,
+                title: room.name.isEmpty ? "團種房間" : room.name,
+                place: room.hostStatus,
+                remainingText: "",
+                category: "團種",
+                point: nil,
+                publisher: "",
+                loadCount: room.memberCount,
+                nodeCount: 0,
+                durationText: "",
+                bloomTimeText: "",
+                code: "")
+        }
+    }
+
     func createGroupRoom(name: String, password: String?) async throws {
-        var body: [String: Any] = ["name": name]
+        var body: [String: Any] = ["title": name, "name": name]
         if let password, !password.isEmpty { body["password"] = password }
-        _ = try await request(path: "/api/ios-mobile/group/",
+        _ = try await request(path: "/api/ios-mobile/group/create",
                               method: "POST", jsonBody: body)
     }
 
+    // 原版 POST /group/join，body 欄位 roomId（+password）。
     func joinGroupRoom(code: String, password: String?) async throws {
-        var body: [String: Any] = ["code": code]
+        var body: [String: Any] = ["roomId": code]
         if let password, !password.isEmpty { body["password"] = password }
-        _ = try await request(path: "/api/ios-mobile/group/",
+        _ = try await request(path: "/api/ios-mobile/group/join",
                               method: "POST", jsonBody: body)
+    }
+
+    // MARK: - 分享者 profile（伺服器建立，見檔頭註解）
+
+    // GET /community/profile；回傳伺服器已建立的 nickname，尚未建立回 nil。
+    func fetchCommunityProfile() async throws -> String? {
+        let data = try await request(path: "/api/ios-mobile/community/profile")
+        guard let object = try? JSONSerialization.jsonObject(with: data)
+                as? [String: Any] else { return nil }
+        let nickname = string(object, ["nickname", "name"])
+        if !nickname.isEmpty { return nickname }
+        if let profile = object["profile"] as? [String: Any] {
+            let nested = string(profile, ["nickname", "name"])
+            if !nested.isEmpty { return nested }
+        }
+        return nil
+    }
+
+    // POST /community/profile {"nickname": ...}；回傳伺服器確認的名稱。
+    @discardableResult
+    func saveCommunityProfile(nickname: String) async throws -> String {
+        let data = try await request(
+            path: "/api/ios-mobile/community/profile",
+            method: "POST", jsonBody: ["nickname": nickname])
+        if let object = try? JSONSerialization.jsonObject(with: data)
+            as? [String: Any] {
+            let confirmed = string(object, ["nickname", "name"])
+            if !confirmed.isEmpty { return confirmed }
+            if let profile = object["profile"] as? [String: Any] {
+                let nested = string(profile, ["nickname", "name"])
+                if !nested.isEmpty { return nested }
+            }
+        }
+        return nickname
     }
 
     // MARK: - 社群（啾遊／啾菇）
 
-    // kind: mushroom（蘑菇）/ pure（純點）/ postcard（美片）/ flower（採果・圓種）
+    // kind: mushroom（蘑菇）/ pure（純點）/ postcard（美片）/ flower（採果）；團種=group 房間
     func fetchCommunity(kind: String = "mushroom") async throws -> [CommunityMushroom] {
         let data = try await request(
             path: "/api/ios-mobile/community/feed?kind=\(kind)")
@@ -370,10 +439,13 @@ final class APIClient {
                 point: point,
                 publisher: string(dict, ["publisherName", "publisher", "sharer", "author"]),
                 loadCount: int(dict, ["loadCount", "loads", "loadedCount"]),
-                nodeCount: int(dict, ["nodeCount", "nodes", "pointsCount"]),
+                nodeCount: int(dict, ["pointCount", "nodeCount", "nodes", "pointsCount"]),
                 durationText: durationText(dict),
                 bloomTimeText: bloomTimeText(dict),
-                code: string(dict, ["code", "phantomCode", "id"]))
+                // 原版 loadPhantom：item["id"] 非空用 id，否則用 item["code"]，
+                // 再交給 loadCommunityPhantom（POST community/phantom-load），
+                // 不是 GET /phantom/<id>（那是幻影連結代碼，會 404）。
+                code: string(dict, ["id", "code"]))
         }
     }
 

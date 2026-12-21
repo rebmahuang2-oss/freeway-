@@ -94,115 +94,12 @@ struct LibraryView: View {
     var body: some View {
         NavigationStack {
             List {
-                Section {
-                    NavigationLink {
-                        HistoryView()
-                    } label: {
-                        Label("歷史紀錄", systemImage: "clock")
-                    }
-                    Picker("", selection: $segment) {
-                        ForEach(Segment.allCases, id: \.self) { item in
-                            Text(item.rawValue).tag(item)
-                        }
-                    }
-                    .pickerStyle(.segmented)
-                    HStack(spacing: 8) {
-                        Image(systemName: "magnifyingglass")
-                            .foregroundStyle(.secondary)
-                        TextField("搜尋名稱、地區或座標", text: $search)
-                            .autocorrectionDisabled()
-                        if !search.isEmpty {
-                            Button {
-                                search = ""
-                            } label: {
-                                Image(systemName: "xmark.circle.fill")
-                                    .foregroundStyle(.secondary)
-                            }
-                            .buttonStyle(.plain)
-                        }
-                    }
-                }
-
-                if segment == .route {
-                    Section {
-                        NavigationLink {
-                            FolderPickerView(currentFolder: $currentFolder)
-                        } label: {
-                            HStack(spacing: 10) {
-                                Image(systemName: "folder.fill")
-                                    .foregroundStyle(.blue)
-                                Text(currentFolder)
-                            }
-                        }
-                        actionCard
-                        if multiSelect {
-                            multiSelectActions
-                        } else {
-                            Button {
-                                importText = ""
-                                importName = ""
-                                importMode = .edit
-                            } label: {
-                                Text("＋ 加入路線到「\(currentFolder)」")
-                                    .frame(maxWidth: .infinity)
-                            }
-                        }
-                    }
-                    Section("儲存的路線") {
-                        if filteredRoutes.isEmpty {
-                            Text("尚無符合的路線。用上方「加入路線」貼上座標匯入。")
-                                .font(.caption).foregroundStyle(.secondary)
-                        }
-                        ForEach(filteredRoutes) { route in
-                            routeCard(route)
-                        }
-                    }
-                } else {
-                    Section {
-                        Button {
-                            landmarkName = ""
-                            landmarkCoordinateText = ""
-                            showAddLandmark = true
-                        } label: {
-                            Text("＋ 加入地標").frame(maxWidth: .infinity)
-                        }
-                    }
-                    Section("儲存的地標") {
-                        if filteredLandmarks.isEmpty {
-                            Text("尚無地標。")
-                                .font(.caption).foregroundStyle(.secondary)
-                        }
-                        ForEach(filteredLandmarks) { landmark in
-                            landmarkCard(landmark)
-                        }
-                    }
-                }
+                headerSection
+                segmentSections
             }
             .navigationTitle("我的資料夾")
             .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .topBarLeading) {
-                    Menu {
-                        ForEach(SortMode.allCases, id: \.self) { mode in
-                            Button {
-                                sortMode = mode
-                            } label: {
-                                if sortMode == mode {
-                                    Label(mode.rawValue, systemImage: "checkmark")
-                                } else {
-                                    Text(mode.rawValue)
-                                }
-                            }
-                        }
-                    } label: {
-                        Image(systemName: "arrow.up.arrow.down")
-                    }
-                    .accessibilityLabel("排序")
-                }
-                ToolbarItem(placement: .topBarTrailing) {
-                    Button("關閉") { dismiss() }
-                }
-            }
+            .toolbar { toolbarContent }
             .sheet(item: $importMode) { mode in
                 importSheet(mode: mode)
             }
@@ -237,6 +134,121 @@ struct LibraryView: View {
                 Text("分田需原版伺服器功能，尚未還原。")
             }
         }
+    }
+
+    @ViewBuilder
+    private var headerSection: some View {
+            Section {
+                NavigationLink {
+                    HistoryView()
+                } label: {
+                    Label("歷史紀錄", systemImage: "clock")
+                }
+                Picker("", selection: $segment) {
+                    ForEach(Segment.allCases, id: \.self) { item in
+                        Text(item.rawValue).tag(item)
+                    }
+                }
+                .pickerStyle(.segmented)
+                HStack(spacing: 8) {
+                    Image(systemName: "magnifyingglass")
+                        .foregroundStyle(.secondary)
+                    TextField("搜尋名稱、地區或座標", text: $search)
+                        .autocorrectionDisabled()
+                    if !search.isEmpty {
+                        Button {
+                            search = ""
+                        } label: {
+                            Image(systemName: "xmark.circle.fill")
+                                .foregroundStyle(.secondary)
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+            }
+    }
+
+    @ViewBuilder
+    private var segmentSections: some View {
+            if segment == .route {
+                Section {
+                    NavigationLink {
+                        FolderPickerView(currentFolder: $currentFolder)
+                    } label: {
+                        HStack(spacing: 10) {
+                            Image(systemName: "folder.fill")
+                                .foregroundStyle(.blue)
+                            Text(currentFolder)
+                        }
+                    }
+                    actionCard
+                    if multiSelect {
+                        multiSelectActions
+                    } else {
+                        Button {
+                            importText = ""
+                            importName = ""
+                            importMode = .edit
+                        } label: {
+                            Text("＋ 加入路線到「\(currentFolder)」")
+                                .frame(maxWidth: .infinity)
+                        }
+                    }
+                }
+                Section("儲存的路線") {
+                    if filteredRoutes.isEmpty {
+                        Text("尚無符合的路線。用上方「加入路線」貼上座標匯入。")
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
+                    ForEach(filteredRoutes) { route in
+                        routeCard(route)
+                    }
+                }
+            } else {
+                Section {
+                    Button {
+                        landmarkName = ""
+                        landmarkCoordinateText = ""
+                        showAddLandmark = true
+                    } label: {
+                        Text("＋ 加入地標").frame(maxWidth: .infinity)
+                    }
+                }
+                Section("儲存的地標") {
+                    if filteredLandmarks.isEmpty {
+                        Text("尚無地標。")
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
+                    ForEach(filteredLandmarks) { landmark in
+                        landmarkCard(landmark)
+                    }
+                }
+            }
+    }
+
+    @ToolbarContentBuilder
+    private var toolbarContent: some ToolbarContent {
+            ToolbarItem(placement: .topBarLeading) {
+                Menu {
+                    ForEach(SortMode.allCases, id: \.self) { mode in
+                        Button {
+                            sortMode = mode
+                        } label: {
+                            if sortMode == mode {
+                                Label(mode.rawValue, systemImage: "checkmark")
+                            } else {
+                                Text(mode.rawValue)
+                            }
+                        }
+                    }
+                } label: {
+                    Image(systemName: "arrow.up.arrow.down")
+                }
+                .accessibilityLabel("排序")
+            }
+            ToolbarItem(placement: .topBarTrailing) {
+                Button("關閉") { dismiss() }
+            }
     }
 
     // MARK: - 動作卡／多選

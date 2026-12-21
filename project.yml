@@ -34,6 +34,8 @@ targets:
           - location
           - audio
         NSLocalNetworkUsageDescription: 飛躍透過區域網路連接定位服務。
+        NSBonjourServices:
+          - _remotepairing._tcp
         NSMicrophoneUsageDescription: 團體語音聊天需要麥克風。
     settings:
       base:

@@ -28,125 +28,8 @@ struct MapHomeView: View {
 
     var body: some View {
         ZStack(alignment: .bottom) {
-            MapReader { proxy in
-                Map(position: $camera) {
-                    if !isSingle, engine.points.count > 1 {
-                        MapPolyline(coordinates: engine.points.map(\.coordinate))
-                            .stroke(teal, lineWidth: 3)
-                    }
-                    if !isSingle {
-                        ForEach(Array(engine.points.enumerated()),
-                                id: \.element.id) { index, point in
-                            Marker(index == 0 ? "起點" : "\(index + 1)",
-                                   systemImage: index == engine.currentIndex
-                                       ? "location.fill" : "mappin",
-                                   coordinate: point.coordinate)
-                                .tint(index == engine.currentIndex
-                                          ? .orange : teal)
-                        }
-                    }
-                    // 單點：藍色圖釘標「地圖選取位置」（原版截圖）。
-                    if isSingle, let selectedPoint {
-                        Annotation(coordinate: selectedPoint.coordinate,
-                                   anchor: .bottom) {
-                            VStack(spacing: 2) {
-                                ZStack {
-                                    Circle().fill(brightBlue)
-                                        .frame(width: 34, height: 34)
-                                        .overlay(Circle().stroke(
-                                            .white, lineWidth: 2))
-                                    Image(systemName: "mappin")
-                                        .font(.footnote.bold())
-                                        .foregroundStyle(.white)
-                                }
-                                Text("地圖選取位置")
-                                    .font(.caption2.bold())
-                                    .foregroundStyle(.white)
-                                    .padding(.horizontal, 6)
-                                    .padding(.vertical, 2)
-                                    .background(Color.black.opacity(0.45),
-                                                in: Capsule())
-                                    .singleLine()
-                                    .fixedSize(horizontal: true,
-                                               vertical: false)
-                            }
-                        }
-                    }
-                    // 目前位置：橘色箭頭（原版截圖）。
-                    if let current = engine.currentPosition {
-                        Annotation(coordinate: current.coordinate,
-                                   anchor: .center) {
-                            ZStack {
-                                Circle().fill(.orange)
-                                    .frame(width: 36, height: 36)
-                                    .overlay(Circle().stroke(
-                                        .white, lineWidth: 2.5))
-                                Image(systemName: "location.north.fill")
-                                    .font(.footnote.bold())
-                                    .foregroundStyle(.white)
-                            }
-                        }
-                    }
-                    // 模擬中系統定位就是模擬座標，藍點會與橘色箭頭重疊，
-                    // 只在未模擬時顯示真實 GPS 藍點。
-                    if !appState.simulator.isSimulating {
-                        UserAnnotation()
-                    }
-                }
-                .ignoresSafeArea()
-                .onTapGesture { location in
-                    guard isSingle,
-                          let coordinate = proxy.convert(location,
-                                                         from: .local)
-                    else { return }
-                    selectedPoint = CoordinatePoint(
-                        latitude: coordinate.latitude,
-                        longitude: coordinate.longitude,
-                        name: "地圖選取位置")
-                    appState.statusMessage = nil
-                }
-            }
-            .onChange(of: engine.points.count) { _, _ in
-                guard let first = engine.points.first else { return }
-                if isSingle { selectedPoint = first }
-                camera = .region(MKCoordinateRegion(
-                    center: first.coordinate,
-                    latitudinalMeters: 1500, longitudinalMeters: 1500))
-            }
-            .onChange(of: engine.mode) { _, mode in
-                // 切回單點：已有載入座標就以它為選取位置，
-                // 沒有就保留上次點選的位置。
-                if mode == .single, let first = engine.points.first {
-                    selectedPoint = first
-                }
-            }
-            .onAppear {
-                if selectedPoint == nil {
-                    selectedPoint = engine.points.first
-                }
-            }
-            VStack(spacing: 10) {
-                searchBar
-                statusRow
-                modeRow
-                Spacer()
-                if isSingle {
-                    singleBottomArea
-                } else {
-                    HStack {
-                        restoreGPSButton
-                        Spacer()
-                        Button { engine.removeLastPoint() } label: {
-                            Image(systemName: "arrow.uturn.backward")
-                                .frame(width: 48, height: 48)
-                                .background(.ultraThinMaterial, in: Circle())
-                        }
-                    }
-                    .padding(.trailing, 76)
-                    infoCard
-                }
-            }
-            .padding(.horizontal, 12)
+            mapLayer
+            overlayLayer
         }
         .sheet(isPresented: $showJumpSettings) {
             NavigationStack { JumpSettingsView() }
@@ -154,10 +37,211 @@ struct MapHomeView: View {
         .sheet(isPresented: $showFlowerSettings) {
             NavigationStack { FlowerSettingsView() }
         }
+        .alert("定位失敗", isPresented: locationAlertPresented) {
+            Button("知道了", role: .cancel) { }
+            Link("取得 LocalDevVPN",
+                 destination: URL(string:
+                    "https://apps.apple.com/search?term=LocalDevVPN")!)
+        } message: {
+            Text(appState.locationAlert ?? "")
+        }
         .alert("儲存路線", isPresented: $showSaveRoute) {
             TextField("路線名稱", text: $saveName)
             Button("儲存") { appState.saveCurrentRoute(name: saveName) }
             Button("取消", role: .cancel) { }
+        }
+    }
+
+    private var locationAlertPresented: Binding<Bool> {
+        Binding(
+            get: { appState.locationAlert != nil },
+            set: { if !$0 { appState.locationAlert = nil } })
+    }
+
+    // MARK: - 地圖層（拆出避免 body type-check 逾時）
+
+    private var mapLayer: some View {
+        MapReader { proxy in
+            Map(position: $camera) { mapContent }
+                .ignoresSafeArea()
+                .onTapGesture { location in
+                    handleMapTap(location, proxy: proxy)
+                }
+        }
+        .onChange(of: engine.points.count) { _, _ in
+            handlePointsChanged()
+        }
+        .onChange(of: engine.mode) { _, mode in
+            // 切回單點：已有載入座標就以它為選取位置，
+            // 沒有就保留上次點選的位置。
+            if mode == .single, let first = engine.points.first {
+                selectedPoint = first
+            }
+        }
+        .onAppear {
+            if selectedPoint == nil {
+                selectedPoint = engine.points.first
+            }
+        }
+    }
+
+    private func handleMapTap(_ location: CGPoint, proxy: MapProxy) {
+        guard isSingle,
+              let coordinate = proxy.convert(location, from: .local)
+        else { return }
+        selectedPoint = CoordinatePoint(
+            latitude: coordinate.latitude,
+            longitude: coordinate.longitude,
+            name: "地圖選取位置")
+        appState.statusMessage = nil
+    }
+
+    private func handlePointsChanged() {
+        guard let first = engine.points.first else { return }
+        if isSingle { selectedPoint = first }
+        camera = .region(MKCoordinateRegion(
+            center: first.coordinate,
+            latitudinalMeters: 1500, longitudinalMeters: 1500))
+    }
+
+    @MapContentBuilder
+    private var mapContent: some MapContent {
+        routeContent
+        selectedPinContent
+        currentPositionContent
+        userAnnotationContent
+    }
+
+    @MapContentBuilder
+    private var routeContent: some MapContent {
+        if !isSingle, engine.points.count > 1 {
+            MapPolyline(coordinates: engine.points.map(\.coordinate))
+                .stroke(teal, lineWidth: 3)
+        }
+        if !isSingle {
+            ForEach(Array(engine.points.enumerated()),
+                    id: \.element.id) { index, point in
+                Marker(markerTitle(index: index),
+                       systemImage: markerImage(index: index),
+                       coordinate: point.coordinate)
+                    .tint(markerTint(index: index))
+            }
+        }
+    }
+
+    private func markerTitle(index: Int) -> String {
+        index == 0 ? "起點" : "\(index + 1)"
+    }
+
+    private func markerImage(index: Int) -> String {
+        index == engine.currentIndex ? "location.fill" : "mappin"
+    }
+
+    private func markerTint(index: Int) -> Color {
+        index == engine.currentIndex ? .orange : teal
+    }
+
+    // 單點：藍色圖釘標「地圖選取位置」（原版截圖）。
+    @MapContentBuilder
+    private var selectedPinContent: some MapContent {
+        if isSingle, let selectedPoint {
+            Annotation("地圖選取位置", coordinate: selectedPoint.coordinate,
+                       anchor: .bottom) {
+                selectedPinView
+            }
+        }
+    }
+
+    private var selectedPinView: some View {
+        VStack(spacing: 2) {
+            ZStack {
+                Circle().fill(brightBlue)
+                    .frame(width: 34, height: 34)
+                    .overlay(Circle().stroke(.white, lineWidth: 2))
+                Image(systemName: "mappin")
+                    .font(.footnote.bold())
+                    .foregroundStyle(.white)
+            }
+            Text("地圖選取位置")
+                .font(.caption2.bold())
+                .foregroundStyle(.white)
+                .padding(.horizontal, 6)
+                .padding(.vertical, 2)
+                .background(Color.black.opacity(0.45), in: Capsule())
+                .singleLine()
+                .fixedSize(horizontal: true, vertical: false)
+        }
+    }
+
+    // 目前位置：橘色箭頭（原版截圖）。
+    @MapContentBuilder
+    private var currentPositionContent: some MapContent {
+        if let current = engine.currentPosition {
+            Annotation("目前位置", coordinate: current.coordinate, anchor: .center) {
+                currentPositionView
+            }
+        }
+    }
+
+    private var currentPositionView: some View {
+        ZStack {
+            Circle().fill(.orange)
+                .frame(width: 36, height: 36)
+                .overlay(Circle().stroke(.white, lineWidth: 2.5))
+            Image(systemName: "location.north.fill")
+                .font(.footnote.bold())
+                .foregroundStyle(.white)
+        }
+    }
+
+    // 模擬中系統定位就是模擬座標，藍點會與橘色箭頭重疊，
+    // 只在未模擬時顯示真實 GPS 藍點。
+    @MapContentBuilder
+    private var userAnnotationContent: some MapContent {
+        if !appState.simulator.isSimulating {
+            UserAnnotation()
+        }
+    }
+
+    // MARK: - 覆蓋層（搜尋／狀態／模式／底部）
+
+    private var overlayLayer: some View {
+        VStack(spacing: 10) {
+            searchBar
+            statusRow
+            modeRow
+            Spacer()
+            bottomArea
+        }
+        .padding(.horizontal, 12)
+    }
+
+    @ViewBuilder
+    private var bottomArea: some View {
+        if isSingle {
+            singleBottomArea
+        } else {
+            routeBottomArea
+        }
+    }
+
+    private var routeBottomArea: some View {
+        VStack(spacing: 10) {
+            HStack {
+                restoreGPSButton
+                Spacer()
+                removeLastPointButton
+            }
+            .padding(.trailing, 76)
+            infoCard
+        }
+    }
+
+    private var removeLastPointButton: some View {
+        Button { engine.removeLastPoint() } label: {
+            Image(systemName: "arrow.uturn.backward")
+                .frame(width: 48, height: 48)
+                .background(.ultraThinMaterial, in: Circle())
         }
     }
 
@@ -270,21 +354,17 @@ struct MapHomeView: View {
         let coordinateText = String(format: "%.6f, %.6f",
                                     point.latitude, point.longitude)
         appState.statusMessage = "正在定位到 \(coordinateText)…"
-        appState.simulator.setCoordinate(point)
         Task {
-            if !appState.simulator.isSimulating {
-                await appState.simulator.connect()
-            }
-            if appState.simulator.isSimulating {
-                appState.simulator.setCoordinate(point)
+            if let error = await appState.simulator.ensureSimulating(
+                point: point) {
+                // 完整錯誤跳 alert，不只塞在小字狀態列被截斷忽略。
+                appState.statusMessage = "定位失敗"
+                appState.locationAlert = error
+            } else {
                 engine.load(points: [point], name: "地圖選取位置",
                             mode: .single)
                 engine.start()
                 appState.statusMessage = "已定位到 \(coordinateText)"
-            } else {
-                let reason = appState.simulator.lastErrorMessage
-                    ?? appState.simulator.stateText
-                appState.statusMessage = "定位失敗：\(reason)"
             }
         }
     }
@@ -393,7 +473,7 @@ struct MapHomeView: View {
         case .simulating: return "模擬中"
         case .connecting: return "連線中"
         case .unpaired: return "未配對"
-        case .unavailable: return "無法連線"
+        case .unavailable: return "連線失敗"
         }
     }
 
@@ -404,7 +484,8 @@ struct MapHomeView: View {
         case .paired, .simulating: return Color(red: 0.2, green: 0.75,
                                                 blue: 0.9)
         case .connecting: return .orange
-        case .unpaired, .unavailable: return .gray
+        case .unpaired: return .gray
+        case .unavailable: return .red
         }
     }
 
@@ -571,7 +652,7 @@ struct MapHomeView: View {
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
                     .layoutPriority(2)
-                    Button { engine.togglePlayPause() } label: {
+                    Button { appState.togglePlayPause() } label: {
                         Label(engine.isRunning ? "暫停路線" : "開始路線",
                               systemImage: engine.isRunning ? "pause.fill" : "play.fill")
                             .font(.headline).foregroundStyle(.white)

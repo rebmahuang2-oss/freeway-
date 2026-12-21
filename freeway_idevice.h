@@ -18,6 +18,9 @@ int32_t fw_set_location(double latitude, double longitude);
 int32_t fw_clear_location(void);
 int32_t fw_disconnect(void);
 int32_t fw_is_connected(void);
+// 設定步驟 log 檔路徑：Rust 每步連線進度同步寫入，閃退重開後可讀。
+// path 為 NULL 時停用。回傳 0 成功。
+int32_t fw_set_step_log_path(const char *path);
 const char *fw_last_error(void);
 
 #ifdef __cplusplus

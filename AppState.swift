@@ -37,6 +37,8 @@ final class AppState: ObservableObject {
     @Published var statusMessage: String?
     @Published var pendingClipboard: ClipboardDetection?
     @Published var selectedTab: Int = 0
+    // 定位連線失敗 alert（完整錯誤，不截斷）。
+    @Published var locationAlert: String?
 
     private var cancellables: Set<AnyCancellable> = []
     private var didRequestNotificationAuthorization = false
@@ -194,6 +196,25 @@ final class AppState: ObservableObject {
         }
     }
 
+    // 開始／暫停路線：開始前先連線定位服務並送第一個座標，
+    // 連不上就跳 alert 講原因，不再讓引擎空跑、座標被靜默丟掉
+    // （舊版只呼叫 engine.togglePlayPause，從未 connect）。
+    func togglePlayPause() {
+        if engine.isRunning {
+            engine.togglePlayPause()
+            return
+        }
+        Task {
+            if let error = await simulator.ensureSimulating(
+                point: engine.currentPosition ?? engine.points.first) {
+                locationAlert = error
+                statusMessage = "定位連線失敗"
+                return
+            }
+            engine.togglePlayPause()
+        }
+    }
+
     // 恢復 GPS：停止路線並清除模擬座標。
     func restoreGPS() {
         engine.stop()
@@ -213,6 +234,22 @@ final class AppState: ObservableObject {
         Task {
             do {
                 let result = try await PhantomClient.shared.loadPhantom(code: code)
+                loadPoints(result.points, name: result.name, mode: .flower)
+                statusMessage = "已載入幻影路徑 \(result.points.count) 點"
+            } catch {
+                statusMessage = error.localizedDescription
+            }
+        }
+    }
+
+    // 啾遊卡片「載入幻影」：走 community/phantom-load（item id/code），
+    // 與幻影連結代碼的 GET /phantom/<code> 不同。
+    func handleCommunityPhantom(code: String) {
+        statusMessage = "正在載入幻影…"
+        Task {
+            do {
+                let result = try await PhantomClient.shared
+                    .loadCommunityPhantom(code: code)
                 loadPoints(result.points, name: result.name, mode: .flower)
                 statusMessage = "已載入幻影路徑 \(result.points.count) 點"
             } catch {
