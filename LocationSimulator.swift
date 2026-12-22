@@ -45,6 +45,10 @@ final class LocationSimulator: ObservableObject {
         case unavailable(String) // 無法連線（含原因）
     }
 
+    // 程式版本標記：診斷紀錄與設定頁都顯示，Rust 端 log 帶同一標記。
+    // 兩邊標記不一致＝上傳攤平、某一邊還是舊檔，不用再猜裝的是哪版。
+    static let buildTag = "FWBUILD-20261221E"
+
     @Published private(set) var state: State = .unpaired
     @Published private(set) var lastSentPoint: CoordinatePoint?
     @Published var lastErrorMessage: String?
@@ -192,7 +196,7 @@ final class LocationSimulator: ObservableObject {
         }
         connectInProgress = true
         defer { connectInProgress = false }
-        logDiagnostic("開始連線定位服務")
+        logDiagnostic("開始連線定位服務（\(Self.buildTag)）")
         guard let pairingStore, pairingStore.hasPairing else {
             state = .unpaired
             lastErrorMessage = LocationSimulatorError.notPaired.errorDescription

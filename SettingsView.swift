@@ -349,6 +349,8 @@ private struct PhoneConnectionSettingsView: View {
                 }
             }
             Section("連線診斷") {
+                LabeledContent("程式標記",
+                               value: LocationSimulator.buildTag)
                 LabeledContent("配對檔",
                                value: appState.pairing.hasPairing
                                    ? "已匯入" : "未匯入")

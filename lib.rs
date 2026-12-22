@@ -388,7 +388,7 @@ pub extern "C" fn fw_connect(
             Ok(rt) => rt,
             Err(e) => return set_error(e),
         };
-        log_step(&format!("Rust fw_connect 開始（{host}:{port}）"));
+        log_step(&format!("Rust fw_connect 開始（FWBUILD-20261221E，{host}:{port}）"));
         // 整條連線流程加總逾時：任一步 stall 都不能讓 UI 永遠卡在連線中。
         // timeout/Sleep 必須在 runtime context 內建立，否則 panic
         // （there is no reactor running），故包進 async block。
