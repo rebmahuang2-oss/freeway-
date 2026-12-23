@@ -8,7 +8,49 @@ targets:
     type: application
     platform: iOS
     sources:
-      - FreeWayUI
+      - APIClient.swift
+      - AppState.swift
+      - ClipboardMonitor.swift
+      - ClipboardReceiveView.swift
+      - CommunityView.swift
+      - CoordinateParser.swift
+      - DeepLinkHandler.swift
+      - FloatingInfoPiP.swift
+      - FlowerSettingsView.swift
+      - FreeWayApp.swift
+      - GroupView.swift
+      - IdeviceBridge.swift
+      - LibraryView.swift
+      - LocationSimulator.swift
+      - MapHomeView.swift
+      - Models.swift
+      - PairingStore.swift
+      - PhantomClient.swift
+      - RootView.swift
+      - RouteEngine.swift
+      - RouteStore.swift
+      - SettingsView.swift
+      - SharePhantomView.swift
+      - FreeWayUI/Assets.xcassets
+    preBuildScripts:
+      - name: Sync flat-upload files and verify build tag
+        basedOnDependencyAnalysis: false
+        inputFiles:
+          - $(SRCROOT)/LocationSimulator.swift
+          - $(SRCROOT)/lib.rs
+        script: |
+          TAG="FWBUILD-20261221E"
+          grep -q "$TAG" "$SRCROOT/LocationSimulator.swift" || { echo "error: root LocationSimulator.swift is not the $TAG version."; exit 1; }
+          grep -q "$TAG" "$SRCROOT/lib.rs" || { echo "error: root lib.rs is not the $TAG version."; exit 1; }
+          if grep -q "rt.block_on(tokio::time::timeout" "$SRCROOT/lib.rs"; then echo "error: root lib.rs still has the old reactor-panic code."; exit 1; fi
+          mkdir -p "$SRCROOT/rust/src"
+          cp "$SRCROOT/lib.rs" "$SRCROOT/rust/src/lib.rs"
+          cp "$SRCROOT/Cargo.toml" "$SRCROOT/rust/Cargo.toml"
+          cp "$SRCROOT/Cargo.lock" "$SRCROOT/rust/Cargo.lock"
+          export PATH="$HOME/.cargo/bin:$PATH"
+          export IPHONEOS_DEPLOYMENT_TARGET="18.0"
+          cargo build --release --target aarch64-apple-ios --manifest-path "$SRCROOT/rust/Cargo.toml" || { echo "error: Rust rebuild from root lib.rs failed."; exit 1; }
+          echo "Build tag verified and Rust rebuilt from root lib.rs: $TAG"
     dependencies:
       - sdk: Security.framework
       - sdk: SystemConfiguration.framework
@@ -18,7 +60,7 @@ targets:
       - sdk: CoreVideo.framework
       - sdk: UserNotifications.framework
     info:
-      path: FreeWayUI/Info.plist
+      path: Info.plist
       properties:
         CFBundleDisplayName: FreeWay
         UILaunchScreen: {}
@@ -46,8 +88,9 @@ targets:
         SWIFT_VERSION: "5.0"
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         CODE_SIGNING_ALLOWED: "NO"
-        SWIFT_OBJC_BRIDGING_HEADER: FreeWayUI/FreeWay-Bridging-Header.h
-        HEADER_SEARCH_PATHS: $(SRCROOT)/FreeWayUI
+        ENABLE_USER_SCRIPT_SANDBOXING: "NO"
+        SWIFT_OBJC_BRIDGING_HEADER: FreeWay-Bridging-Header.h
+        HEADER_SEARCH_PATHS: $(SRCROOT) $(SRCROOT)/FreeWayUI
         LIBRARY_SEARCH_PATHS: $(SRCROOT)/rust/target/aarch64-apple-ios/release
         OTHER_LDFLAGS: "-lfreeway_idevice -lc++ -liconv"
 schemes:
